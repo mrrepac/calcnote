@@ -14,6 +14,7 @@ try {
 const DEFAULT_SETTINGS = {
   enabled: true,
   ghostPreview: 'typing',      // 'typing' | 'after-eq' | 'off'
+  acceptKeys: 'tab-and-right', // 'tab-and-right' | 'tab' | 'right' | 'off'
   trigger: '==',
   outputMode: 'keep',          // 'keep' -> 153+45=198 | 'replace' -> 198
   spaceMode: 'auto',           // 'auto' | 'none' | 'space'
@@ -1011,35 +1012,126 @@ function computeGhostPreview(lineText, cursorOffset, settings = DEFAULT_SETTINGS
 
   if (isCleanTail) {
     const res = evaluateLinePrefix(before, settings);
-    if (!res || !res.ok) return null;
-
-    let ghostText;
-    if (settings.outputMode === 'replace') {
-      ghostText = ` → ${res.formattedResult}`;
-    } else {
-      const alreadyTyped = before.slice(res.replacementFrom);
-      if (res.replacementText.startsWith(alreadyTyped)) {
-        ghostText = res.replacementText.slice(alreadyTyped.length);
+    if (res && res.ok) {
+      let ghostText;
+      if (settings.outputMode === 'replace') {
+        ghostText = ` → ${res.formattedResult}`;
       } else {
-        ghostText = res.replacementText;
+        const alreadyTyped = before.slice(res.replacementFrom);
+        if (res.replacementText.startsWith(alreadyTyped)) {
+          ghostText = res.replacementText.slice(alreadyTyped.length);
+        } else {
+          ghostText = res.replacementText;
+        }
+      }
+      if (ghostText) {
+        return { offset: cursorOffset, text: ghostText };
       }
     }
-    if (!ghostText) return null;
-    return { offset: cursorOffset, text: ghostText };
   }
 
-  // Editing an existing "expr=oldResult" line (e.g. "253|+45=198" -> " → 298")
+  // Editing an existing "expr=oldResult" line (e.g. "253|+45=198" or "153+50=198|" -> " → 298")
   const existingLineMatch = /^(.*?)=([ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?))[ \t\u00A0]*$/.exec(lineText);
   if (existingLineMatch && !existingLineMatch[1].endsWith('=')) {
     const exprSide = existingLineMatch[1];
-    if (cursorOffset <= exprSide.length) {
-      const res = evaluateLinePrefix(exprSide, settings);
-      if (res && res.ok && cursorOffset >= res.exprStartOffset) {
-        const oldNumNorm = Number(existingLineMatch[3].replace('−', '-').replace(/[ \u00A0_]/g, '').replace(',', '.'));
-        if (Number.isFinite(oldNumNorm) && Math.abs(oldNumNorm - res.value) > 1e-9) {
-          return { offset: lineText.length, text: ` → ${res.formattedResult}` };
-        }
+    const res = evaluateLinePrefix(exprSide, settings);
+    if (res && res.ok && cursorOffset >= res.exprStartOffset) {
+      const oldNumNorm = Number(existingLineMatch[3].replace('−', '-').replace(/[ \u00A0_]/g, '').replace(',', '.'));
+      if (Number.isFinite(oldNumNorm) && Math.abs(oldNumNorm - res.value) > 1e-9) {
+        return { offset: lineText.length, text: ` → ${res.formattedResult}` };
       }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Computes the line-relative text replacement when the user presses Tab or ArrowRight
+ * while a Ghost Preview is currently visible.
+ * Returns { fromOffset, toOffset, insertText } or null.
+ */
+function computeGhostAcceptChange(lineText, cursorOffset, key, settings = DEFAULT_SETTINGS) {
+  if (!settings || !settings.enabled || settings.ghostPreview === 'off') return null;
+
+  const acceptKeys = settings.acceptKeys || 'tab-and-right';
+  if (acceptKeys === 'off') return null;
+  if (key === 'Tab' && acceptKeys !== 'tab-and-right' && acceptKeys !== 'tab') return null;
+  if (key === 'ArrowRight' && acceptKeys !== 'tab-and-right' && acceptKeys !== 'right') return null;
+  if (key !== 'Tab' && key !== 'ArrowRight') return null;
+
+  // ArrowRight must NEVER block normal horizontal cursor movement when characters exist to the right
+  if (key === 'ArrowRight' && cursorOffset < lineText.length) {
+    return null;
+  }
+
+  // Only accept if Ghost Preview is actually visible right now
+  const ghost = computeGhostPreview(lineText, cursorOffset, settings);
+  if (!ghost) return null;
+
+  const trigger = settings.trigger || '==';
+  const before = lineText.slice(0, cursorOffset);
+  const after = lineText.slice(cursorOffset);
+
+  // Detect partial trigger before cursor (e.g. "153+45=|")
+  let partialLen = 0;
+  for (let len = trigger.length - 1; len >= 1; len--) {
+    const sub = trigger.slice(0, len);
+    if (before.endsWith(sub)) {
+      const prevCh = before[before.length - len - 1] || '';
+      if (sub[0] === '=' && (prevCh === '=' || prevCh === '!' || prevCh === '<' || prevCh === '>' || prevCh === '~')) {
+        continue;
+      }
+      partialLen = len;
+      break;
+    }
+  }
+
+  const isCleanTail = /^[ \t\u00A0]*(?:\)+[ \t\u00A0]*)?(?:\|.*)?$/.test(after);
+
+  if (partialLen > 0) {
+    const prefix = before.slice(0, before.length - partialLen);
+    const res = evaluateLinePrefix(prefix, settings);
+    if (!res || !res.ok) return null;
+
+    if (isCleanTail) {
+      return {
+        fromOffset: res.replacementFrom,
+        toOffset: cursorOffset,
+        insertText: res.replacementText,
+      };
+    }
+
+    // Outdated result right after '=' ("153+50=|198")
+    return {
+      fromOffset: res.replacementFrom,
+      toOffset: lineText.length,
+      insertText: res.replacementText,
+    };
+  }
+
+  if (isCleanTail) {
+    const res = evaluateLinePrefix(before, settings);
+    if (res && res.ok) {
+      return {
+        fromOffset: res.replacementFrom,
+        toOffset: cursorOffset,
+        insertText: res.replacementText,
+      };
+    }
+  }
+
+  // Outdated calculation line ("253|+45=198" or "153+50=198|")
+  const existingLineMatch = /^(.*?)=([ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?))[ \t\u00A0]*$/.exec(lineText);
+  if (existingLineMatch && !existingLineMatch[1].endsWith('=')) {
+    const exprSide = existingLineMatch[1];
+    const res = evaluateLinePrefix(exprSide, settings);
+    if (res && res.ok) {
+      return {
+        fromOffset: res.replacementFrom,
+        toOffset: lineText.length,
+        insertText: res.replacementText,
+      };
     }
   }
 
@@ -1164,6 +1256,13 @@ class CalcNotePlugin extends Plugin {
 
     this.registerEditorExtension([
       Prec.highest(
+        EditorView.domEventHandlers({
+          keydown: (event, view) => {
+            return this.handleGhostAcceptKeydown(event, view);
+          },
+        })
+      ),
+      Prec.highest(
         EditorView.inputHandler.of((view, from, to, text) => {
           return this.handleEditorInput(view, from, to, text);
         })
@@ -1197,6 +1296,51 @@ class CalcNotePlugin extends Plugin {
     });
 
     this.addSettingTab(new CalcNoteSettingTab(this.app, this));
+  }
+
+  handleGhostAcceptKeydown(event, view) {
+    if (!this.settings.enabled || this.settings.ghostPreview === 'off') return false;
+    if (event.key !== 'Tab' && event.key !== 'ArrowRight') return false;
+    if (event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+
+    // Never steal Tab/ArrowRight from Obsidian's native autocomplete / suggestion popups
+    if (typeof document !== 'undefined' && document.querySelector('.suggestion-container')) {
+      return false;
+    }
+
+    const state = view.state;
+    if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+
+    const head = state.selection.main.head;
+    if (this.settings.ignoreCodeAndMath && isProtectedEditorContext(state, head)) {
+      return false;
+    }
+
+    const line = state.doc.lineAt(head);
+    const cursorOffset = head - line.from;
+    const accept = computeGhostAcceptChange(line.text, cursorOffset, event.key, this.settings);
+    if (!accept) return false;
+
+    event.preventDefault();
+
+    const replaceStart = line.from + accept.fromOffset;
+    const replaceEnd = line.from + accept.toOffset;
+    const newCursor = replaceStart + accept.insertText.length;
+    const isolate = isolateHistory ? [isolateHistory.of('full')] : [];
+
+    view.dispatch({
+      changes: {
+        from: replaceStart,
+        to: replaceEnd,
+        insert: accept.insertText,
+      },
+      selection: { anchor: newCursor },
+      scrollIntoView: true,
+      userEvent: 'calcnote.eval',
+      annotations: isolate,
+    });
+
+    return true;
   }
 
   handleEditorInput(view, from, to, text) {
@@ -1477,6 +1621,22 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName('Подстановка предпросмотра клавишами')
+      .setDesc('Когда бледный ответ уже показан, его можно сразу вставить нажатием Tab или стрелки вправо (→ — только в самом конце строки).')
+      .addDropdown((drop) =>
+        drop
+          .addOption('tab-and-right', 'Tab и стрелка вправо (→)')
+          .addOption('tab', 'Только Tab')
+          .addOption('right', 'Только стрелка вправо (→)')
+          .addOption('off', 'Выключено (только через ==)')
+          .setValue(this.plugin.settings.acceptKeys)
+          .onChange(async (value) => {
+            this.plugin.settings.acceptKeys = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
       .setName('Триггер вычисления')
       .setDesc('Последовательность символов в конце выражения, запускающая подсчёт (по умолчанию ==).')
       .addDropdown((drop) =>
@@ -1665,6 +1825,7 @@ CalcNotePlugin.engine = {
   evaluateCommandLine,
   extractLineValueForSum,
   computeGhostPreview,
+  computeGhostAcceptChange,
   hasUnclosedInlineMarkup,
 };
 

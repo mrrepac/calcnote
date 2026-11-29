@@ -21,6 +21,7 @@ Module._load = function (request, parent, isMain) {
   if (request === '@codemirror/view') {
     return {
       EditorView: {
+        domEventHandlers: (h) => h,
         inputHandler: { of: (fn) => fn },
         updateListener: { of: (fn) => fn },
       },
@@ -49,6 +50,7 @@ const {
   evaluateCommandLine,
   extractLineValueForSum,
   computeGhostPreview,
+  computeGhostAcceptChange,
 } = CalcNotePlugin.engine;
 
 function simTrigger(fullWithTrigger, customSettings = {}) {
@@ -314,5 +316,85 @@ assert.deepStrictEqual(ghostAt('153+45=¦', { ghostPreview: 'off' }), null);
 assert.deepStrictEqual(ghostAt('153+45¦', { outputMode: 'replace' }), { offset: 6, text: ' → 198' });
 assert.deepStrictEqual(ghostAt('153+45=¦', { outputMode: 'replace' }), { offset: 7, text: ' → 198' });
 passed += 5;
+
+// 6. Accepting Ghost Preview via Tab and ArrowRight
+function simAcceptKey(markedLine, key, customSettings = {}) {
+  const cursor = markedLine.indexOf('¦');
+  assert(cursor >= 0, `Missing cursor '¦' in: ${markedLine}`);
+  const line = markedLine.slice(0, cursor) + markedLine.slice(cursor + 1);
+  const settings = Object.assign({}, DEFAULT_SETTINGS, customSettings);
+  const change = computeGhostAcceptChange(line, cursor, key, settings);
+  if (!change) return null;
+  const newLine = line.slice(0, change.fromOffset) + change.insertText + line.slice(change.toOffset);
+  const newCursor = change.fromOffset + change.insertText.length;
+  return newLine.slice(0, newCursor) + '¦' + newLine.slice(newCursor);
+}
+
+// End of line: both Tab and ArrowRight accept!
+assert.strictEqual(simAcceptKey('153+45¦', 'Tab'), '153+45=198¦');
+assert.strictEqual(simAcceptKey('153+45¦', 'ArrowRight'), '153+45=198¦');
+assert.strictEqual(simAcceptKey('153+45=¦', 'Tab'), '153+45=198¦');
+assert.strictEqual(simAcceptKey('153+45=¦', 'ArrowRight'), '153+45=198¦');
+assert.strictEqual(simAcceptKey('153 + 45 ¦', 'ArrowRight'), '153 + 45 = 198¦');
+assert.strictEqual(simAcceptKey('153 + 45 =¦', 'ArrowRight'), '153 + 45 = 198¦');
+assert.strictEqual(simAcceptKey('Молоко: 153+45¦', 'ArrowRight', { outputMode: 'replace' }), 'Молоко: 198¦');
+assert.strictEqual(simAcceptKey('Молоко: 153+45=¦', 'Tab', { outputMode: 'replace' }), 'Молоко: 198¦');
+passed += 8;
+
+// Inside parens / table cells: Tab accepts, while ArrowRight does NOT block stepping right!
+assert.strictEqual(simAcceptKey('Всего (153+45¦)', 'Tab'), 'Всего (153+45=198¦)');
+assert.strictEqual(simAcceptKey('Всего (153+45¦)', 'ArrowRight'), null);
+assert.strictEqual(simAcceptKey('| Молоко | 1000 - 15%¦ |', 'Tab'), '| Молоко | 1000 - 15%=850¦ |');
+assert.strictEqual(simAcceptKey('| Молоко | 1000 - 15%¦ |', 'ArrowRight'), null);
+passed += 4;
+
+// Outdated calculation line: Tab accepts anywhere in math, ArrowRight accepts at very end of line!
+assert.strictEqual(simAcceptKey('253¦+45=198', 'ArrowRight'), null); // Doesn't block moving right over '+45=198'
+assert.strictEqual(simAcceptKey('253¦+45=198', 'Tab'), '253+45=298¦');
+assert.strictEqual(simAcceptKey('153+50=198¦', 'ArrowRight'), '153+50=203¦');
+assert.strictEqual(simAcceptKey('153+45=198¦', 'ArrowRight'), null); // Already accurate -> normal ArrowRight
+assert.strictEqual(simAcceptKey('153+45=198¦', 'Tab'), null); // Already accurate -> normal Tab (e.g. Tabout / next cell)
+passed += 5;
+
+// Respects ghostPreview='after-eq' and acceptKeys settings
+assert.strictEqual(simAcceptKey('153+45¦', 'Tab', { ghostPreview: 'after-eq' }), null); // Ghost not shown yet!
+assert.strictEqual(simAcceptKey('153+45=¦', 'Tab', { ghostPreview: 'after-eq' }), '153+45=198¦'); // Ghost IS shown!
+assert.strictEqual(simAcceptKey('153+45¦', 'ArrowRight', { acceptKeys: 'tab' }), null);
+assert.strictEqual(simAcceptKey('153+45¦', 'Tab', { acceptKeys: 'right' }), null);
+assert.strictEqual(simAcceptKey('153+45¦', 'Tab', { acceptKeys: 'off' }), null);
+passed += 5;
+
+// Simulated keydown handler on EditorView
+{
+  const plugin = new CalcNotePlugin();
+  plugin.settings = Object.assign({}, DEFAULT_SETTINGS);
+  let docText = '1000 - 15%';
+  let cursorPos = docText.length;
+  let prevented = false;
+
+  const mockView = {
+    state: {
+      selection: { ranges: [{ anchor: cursorPos, head: cursorPos }], main: { empty: true, head: cursorPos } },
+      doc: {
+        lineAt: () => ({ from: 0, to: docText.length, text: docText }),
+      },
+    },
+    dispatch: (tr) => {
+      const { from, to, insert } = tr.changes;
+      docText = docText.slice(0, from) + insert + docText.slice(to);
+      cursorPos = tr.selection.anchor;
+    },
+  };
+
+  const handled = plugin.handleGhostAcceptKeydown(
+    { key: 'ArrowRight', preventDefault: () => { prevented = true; } },
+    mockView
+  );
+  assert.strictEqual(handled, true);
+  assert.strictEqual(prevented, true);
+  assert.strictEqual(docText, '1000 - 15%=850');
+  assert.strictEqual(cursorPos, '1000 - 15%=850'.length);
+  passed++;
+}
 
 console.log(`ALL ${passed} TESTS PASSED SUCCESSFULLY!`);
