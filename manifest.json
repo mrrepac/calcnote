@@ -1,0 +1,10 @@
+{
+  "id": "calcnote",
+  "name": "CalcNote",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Инлайн-калькулятор в заметках: напиши 153+45== и получи 153+45=198. Поддержка процентов, скобок, дробей с точкой и запятой, функций и списков.",
+  "author": "mrrepac",
+  "authorUrl": "https://github.com/mrrepac",
+  "isDesktopOnly": false
+}

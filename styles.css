@@ -1,0 +1,58 @@
+.calcnote-sandbox {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.calcnote-sandbox-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.calcnote-sandbox-input {
+  flex: 1 1 240px;
+  font-family: var(--font-monospace);
+}
+
+.calcnote-sandbox-output {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-small);
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  color: var(--text-normal);
+}
+
+.calcnote-sandbox-output.is-muted {
+  color: var(--text-muted);
+}
+
+.calcnote-examples {
+  margin-top: 16px;
+  border-collapse: collapse;
+  width: 100%;
+  font-size: var(--font-ui-small);
+}
+
+.calcnote-examples th,
+.calcnote-examples td {
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.calcnote-examples code {
+  font-family: var(--font-monospace);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background-color: var(--background-secondary);
+}

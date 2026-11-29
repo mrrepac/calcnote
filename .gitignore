@@ -1,0 +1,9 @@
+# Per-user plugin settings
+data.json
+data.json.bak
+
+# Tooling / OS
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
