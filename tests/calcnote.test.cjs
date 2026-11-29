@@ -24,6 +24,13 @@ Module._load = function (request, parent, isMain) {
         inputHandler: { of: (fn) => fn },
         updateListener: { of: (fn) => fn },
       },
+      ViewPlugin: { fromClass: (cls, spec) => ({ cls, spec }) },
+      Decoration: {
+        none: [],
+        set: (arr) => arr,
+        widget: (cfg) => ({ range: (pos) => ({ pos, cfg }) }),
+      },
+      WidgetType: class {},
     };
   }
   if (request === '@codemirror/language') {
@@ -41,6 +48,7 @@ const {
   evaluateLinePrefix,
   evaluateCommandLine,
   extractLineValueForSum,
+  computeGhostPreview,
 } = CalcNotePlugin.engine;
 
 function simTrigger(fullWithTrigger, customSettings = {}) {
@@ -257,5 +265,54 @@ passed += 3;
   assert.strictEqual(history[2], '153+50=203');
   passed++;
 }
+
+// Ghost Preview tests (seamless pixel-aligned transitions; '¦' marks cursor position)
+function ghostAt(markedLine, customSettings = {}) {
+  const cursor = markedLine.indexOf('¦');
+  assert(cursor >= 0, `Missing cursor '¦' in: ${markedLine}`);
+  const line = markedLine.slice(0, cursor) + markedLine.slice(cursor + 1);
+  const settings = Object.assign({}, DEFAULT_SETTINGS, customSettings);
+  return computeGhostPreview(line, cursor, settings);
+}
+
+// 1. Typing expression & first '=' (zero-jump transition: "153+45" + "=198" -> "153+45=" + "198" -> "153+45=198" + null)
+assert.deepStrictEqual(ghostAt('153¦'), null);
+assert.deepStrictEqual(ghostAt('153+¦'), null);
+assert.deepStrictEqual(ghostAt('153+4¦'), { offset: 5, text: '=157' });
+assert.deepStrictEqual(ghostAt('153+45¦'), { offset: 6, text: '=198' });
+assert.deepStrictEqual(ghostAt('153+45=¦'), { offset: 7, text: '198' });
+assert.deepStrictEqual(ghostAt('153+45==¦'), null); // Undone via Ctrl+Z -> no ghost
+assert.deepStrictEqual(ghostAt('153+45=198¦'), null); // Already evaluated -> no ghost
+assert.deepStrictEqual(ghostAt('153+45=198+10¦'), { offset: 13, text: '=208' });
+assert.deepStrictEqual(ghostAt('153+45=198+10=¦'), { offset: 14, text: '208' });
+passed += 9;
+
+// 2. With spaces around '='
+assert.deepStrictEqual(ghostAt('153 + 45 ¦'), { offset: 9, text: '= 198' });
+assert.deepStrictEqual(ghostAt('153 + 45 =¦'), { offset: 10, text: ' 198' });
+passed += 2;
+
+// 3. Inside parentheses, tables, and prose
+assert.deepStrictEqual(ghostAt('Всего (153+45¦)'), { offset: 13, text: '=198' });
+assert.deepStrictEqual(ghostAt('Всего (153+45=¦)'), { offset: 14, text: '198' });
+assert.deepStrictEqual(ghostAt('| Молоко | 1000 - 15%¦ |'), { offset: 21, text: '=850' });
+assert.deepStrictEqual(ghostAt('10 + 20¦ + 30'), null); // Mid-expression cursor -> no misleading partial preview
+passed += 4;
+
+// 4. Editing an outdated calculation ("153+50=198" -> shows " → 203" at end of line)
+assert.deepStrictEqual(ghostAt('153+50¦=198'), { offset: 10, text: ' → 203' });
+assert.deepStrictEqual(ghostAt('153+50=¦198'), { offset: 10, text: ' → 203' });
+assert.deepStrictEqual(ghostAt('253¦+45=198'), { offset: 10, text: ' → 298' });
+assert.deepStrictEqual(ghostAt('153+45¦=198'), null); // Up-to-date -> no ghost
+assert.deepStrictEqual(ghostAt('Мол¦око — 253+45=198'), null); // Editing prose label, not math -> no ghost
+passed += 5;
+
+// 5. Ghost Preview modes ('after-eq', 'off', and outputMode 'replace')
+assert.deepStrictEqual(ghostAt('153+45¦', { ghostPreview: 'after-eq' }), null);
+assert.deepStrictEqual(ghostAt('153+45=¦', { ghostPreview: 'after-eq' }), { offset: 7, text: '198' });
+assert.deepStrictEqual(ghostAt('153+45=¦', { ghostPreview: 'off' }), null);
+assert.deepStrictEqual(ghostAt('153+45¦', { outputMode: 'replace' }), { offset: 6, text: ' → 198' });
+assert.deepStrictEqual(ghostAt('153+45=¦', { outputMode: 'replace' }), { offset: 7, text: ' → 198' });
+passed += 5;
 
 console.log(`ALL ${passed} TESTS PASSED SUCCESSFULLY!`);

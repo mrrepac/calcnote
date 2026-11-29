@@ -1,3 +1,10 @@
+.calcnote-ghost {
+  color: var(--text-faint);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .calcnote-sandbox {
   margin-top: 12px;
   padding: 14px 16px;

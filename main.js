@@ -2,7 +2,7 @@
 
 const { Plugin, PluginSettingTab, Setting, Notice } = require('obsidian');
 const { Prec } = require('@codemirror/state');
-const { EditorView } = require('@codemirror/view');
+const { EditorView, ViewPlugin, Decoration, WidgetType } = require('@codemirror/view');
 const { syntaxTree } = require('@codemirror/language');
 let isolateHistory = null;
 try {
@@ -13,6 +13,7 @@ try {
 
 const DEFAULT_SETTINGS = {
   enabled: true,
+  ghostPreview: 'typing',      // 'typing' | 'after-eq' | 'off'
   trigger: '==',
   outputMode: 'keep',          // 'keep' -> 153+45=198 | 'replace' -> 198
   spaceMode: 'auto',           // 'auto' | 'none' | 'space'
@@ -928,6 +929,201 @@ function extractLineValueForSum(lineText, settings = DEFAULT_SETTINGS) {
 }
 
 /**
+ * Computes the inline ghost preview for the active cursor line without modifying document text.
+ * Returns { offset: number, text: string } (line-relative offset) or null.
+ */
+function computeGhostPreview(lineText, cursorOffset, settings = DEFAULT_SETTINGS) {
+  if (!settings || !settings.enabled || settings.ghostPreview === 'off') return null;
+  if (typeof lineText !== 'string' || lineText.length === 0) return null;
+  if (cursorOffset < 0 || cursorOffset > lineText.length) return null;
+
+  const trigger = settings.trigger || '==';
+  const before = lineText.slice(0, cursorOffset);
+  const after = lineText.slice(cursorOffset);
+
+  // Never show ghost preview right after a full trigger (e.g. after Ctrl+Z undo back to "153+45==")
+  if (trigger && before.endsWith(trigger)) {
+    return null;
+  }
+
+  // Detect partial trigger typed right before cursor (e.g. "=" in "153+45=|")
+  let partialLen = 0;
+  for (let len = trigger.length - 1; len >= 1; len--) {
+    const sub = trigger.slice(0, len);
+    if (before.endsWith(sub)) {
+      const prevCh = before[before.length - len - 1] || '';
+      if (sub[0] === '=' && (prevCh === '=' || prevCh === '!' || prevCh === '<' || prevCh === '>' || prevCh === '~')) {
+        continue;
+      }
+      partialLen = len;
+      break;
+    }
+  }
+
+  const isCleanTail = /^[ \t\u00A0]*(?:\)+[ \t\u00A0]*)?(?:\|.*)?$/.test(after);
+
+  // Case 1: Partial trigger already typed (e.g. "153+45=|")
+  if (partialLen > 0) {
+    const prefix = before.slice(0, before.length - partialLen);
+
+    if (isCleanTail) {
+      if (trigger.endsWith('=') && after.startsWith('=')) return null;
+      const res = evaluateLinePrefix(prefix, settings);
+      if (!res || !res.ok) return null;
+
+      let ghostText;
+      if (settings.outputMode === 'replace') {
+        ghostText = ` → ${res.formattedResult}`;
+      } else {
+        const alreadyTyped = before.slice(res.replacementFrom);
+        if (res.replacementText.startsWith(alreadyTyped)) {
+          ghostText = res.replacementText.slice(alreadyTyped.length);
+        } else if (partialLen === 1 && before.endsWith('=')) {
+          ghostText = res.replacementText.replace(/^[ \t\u00A0]*=/, '');
+        } else {
+          ghostText = ` → ${res.formattedResult}`;
+        }
+      }
+      if (!ghostText) return null;
+      return { offset: cursorOffset, text: ghostText };
+    }
+
+    // Outdated result right after '=' ("153+50=|198" -> " → 203" at end of line)
+    if (partialLen === 1 && before.endsWith('=')) {
+      const staleMatch = /^([ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?))[ \t\u00A0]*$/.exec(after);
+      if (staleMatch) {
+        const res = evaluateLinePrefix(prefix, settings);
+        if (!res || !res.ok) return null;
+        const oldNumNorm = Number(staleMatch[2].replace('−', '-').replace(/[ \u00A0_]/g, '').replace(',', '.'));
+        if (Number.isFinite(oldNumNorm) && Math.abs(oldNumNorm - res.value) > 1e-9) {
+          return { offset: lineText.length, text: ` → ${res.formattedResult}` };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  // Case 2: Typing expression before '=' (e.g. "153+45|")
+  if (settings.ghostPreview === 'after-eq') {
+    return null;
+  }
+
+  if (isCleanTail) {
+    const res = evaluateLinePrefix(before, settings);
+    if (!res || !res.ok) return null;
+
+    let ghostText;
+    if (settings.outputMode === 'replace') {
+      ghostText = ` → ${res.formattedResult}`;
+    } else {
+      const alreadyTyped = before.slice(res.replacementFrom);
+      if (res.replacementText.startsWith(alreadyTyped)) {
+        ghostText = res.replacementText.slice(alreadyTyped.length);
+      } else {
+        ghostText = res.replacementText;
+      }
+    }
+    if (!ghostText) return null;
+    return { offset: cursorOffset, text: ghostText };
+  }
+
+  // Editing an existing "expr=oldResult" line (e.g. "253|+45=198" -> " → 298")
+  const existingLineMatch = /^(.*?)=([ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?))[ \t\u00A0]*$/.exec(lineText);
+  if (existingLineMatch && !existingLineMatch[1].endsWith('=')) {
+    const exprSide = existingLineMatch[1];
+    if (cursorOffset <= exprSide.length) {
+      const res = evaluateLinePrefix(exprSide, settings);
+      if (res && res.ok && cursorOffset >= res.exprStartOffset) {
+        const oldNumNorm = Number(existingLineMatch[3].replace('−', '-').replace(/[ \u00A0_]/g, '').replace(',', '.'));
+        if (Number.isFinite(oldNumNorm) && Math.abs(oldNumNorm - res.value) > 1e-9) {
+          return { offset: lineText.length, text: ` → ${res.formattedResult}` };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+class GhostPreviewWidget extends WidgetType {
+  constructor(text) {
+    super();
+    this.text = text;
+  }
+
+  eq(other) {
+    return other instanceof GhostPreviewWidget && other.text === this.text;
+  }
+
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'calcnote-ghost';
+    span.setAttribute('aria-hidden', 'true');
+    span.textContent = this.text;
+    return span;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+function createGhostPreviewExtension(plugin) {
+  return ViewPlugin.fromClass(
+    class {
+      constructor(view) {
+        this.decorations = this.buildDecorations(view);
+      }
+
+      update(update) {
+        if (update.docChanged || update.selectionSet || update.focusChanged) {
+          this.decorations = this.buildDecorations(update.view);
+        }
+      }
+
+      buildDecorations(view) {
+        const settings = plugin.settings;
+        if (!settings || !settings.enabled || settings.ghostPreview === 'off') {
+          return Decoration.none;
+        }
+        if (!view.hasFocus) {
+          return Decoration.none;
+        }
+
+        const state = view.state;
+        if (state.selection.ranges.length !== 1 || !state.selection.main.empty) {
+          return Decoration.none;
+        }
+
+        const head = state.selection.main.head;
+        if (settings.ignoreCodeAndMath && isProtectedEditorContext(state, head)) {
+          return Decoration.none;
+        }
+
+        const line = state.doc.lineAt(head);
+        const cursorOffset = head - line.from;
+        const ghost = computeGhostPreview(line.text, cursorOffset, settings);
+        if (!ghost) {
+          return Decoration.none;
+        }
+
+        const decoPos = line.from + ghost.offset;
+        const deco = Decoration.widget({
+          widget: new GhostPreviewWidget(ghost.text),
+          side: 1,
+        }).range(decoPos);
+
+        return Decoration.set([deco]);
+      }
+    },
+    {
+      decorations: (v) => v.decorations,
+    }
+  );
+}
+
+/**
  * Checks Obsidian's HyperMD / CodeMirror 6 syntax tree to avoid triggering inside
  * code blocks, inline code, frontmatter, or LaTeX math blocks.
  */
@@ -975,6 +1171,7 @@ class CalcNotePlugin extends Plugin {
       EditorView.updateListener.of((update) => {
         this.handleMobileOrImeFallback(update);
       }),
+      createGhostPreviewExtension(this),
     ]);
 
     this.addCommand({
@@ -1265,6 +1462,21 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName('Призрачный предпросмотр')
+      .setDesc('Показывать бледную подсказку с ответом прямо во время набора выражения (до ввода ==), не меняя текст заметки.')
+      .addDropdown((drop) =>
+        drop
+          .addOption('typing', 'Во время набора выражения и после =')
+          .addOption('after-eq', 'Только после первого знака =')
+          .addOption('off', 'Выключен')
+          .setValue(this.plugin.settings.ghostPreview)
+          .onChange(async (value) => {
+            this.plugin.settings.ghostPreview = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
       .setName('Триггер вычисления')
       .setDesc('Последовательность символов в конце выражения, запускающая подсчёт (по умолчанию ==).')
       .addDropdown((drop) =>
@@ -1452,6 +1664,7 @@ CalcNotePlugin.engine = {
   evaluateLinePrefix,
   evaluateCommandLine,
   extractLineValueForSum,
+  computeGhostPreview,
   hasUnclosedInlineMarkup,
 };
 
