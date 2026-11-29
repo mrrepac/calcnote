@@ -74,8 +74,7 @@ const positiveCases = [
   ['12·8==', '12·8=96'],
   ['100/4==', '100/4=25'],
   ['100÷4==', '100÷4=25'],
-  ['100:4==', '100:4=25'],
-  ['100 : 4 ==', '100 : 4 = 25'],
+  ['14:30 153+45==', '14:30 153+45=198'],
   ['200–50==', '200–50=150'],
   ['200−50==', '200−50=150'],
   ['2^10==', '2^10=1024'],
@@ -154,6 +153,14 @@ const positiveCases = [
   ['sin(30°)==', 'sin(30°)=0.5'],
   ['cos(60°)==', 'cos(60°)=0.5'],
   ['tg(45°)==', 'tg(45°)=1'],
+  // Exact 53-bit integer & high-precision decimal tests
+  ['0 + 5==', '0 + 5=5'],
+  ['0,5 + 0,25==', '0,5 + 0,25=0,75'],
+  ['1 000 000 000 000 + 5==', '1 000 000 000 000 + 5=1000000000005'],
+  ['9007199254740990 + 1==', '9007199254740990 + 1=9007199254740991'],
+  ['123456789012.34 + 0.01==', '123456789012.34 + 0.01=123456789012.35'],
+  ['%% черновик %% 153+45==', '%% черновик %% 153+45=198'],
+  ['10-15==', '10-15=-5'],
 ];
 
 let passed = 0;
@@ -181,6 +188,16 @@ const negativeCases = [
   'https://example.com/2026/11==',
   '[[2026-11-29]]==',
   '12.11.2026==',
+  '2026-11-29==',
+  '29-11-2026==',
+  '29/11/2026==',
+  '2026-05==',
+  '8-800-555-35-35==',
+  '+7-999-123-45-67==',
+  '14:30==',
+  '100:4==',
+  '16:9==',
+  '%% 153+45==',
   '10 от 200==',
 ];
 
@@ -317,7 +334,7 @@ assert.deepStrictEqual(ghostAt('153+45¦', { outputMode: 'replace' }), { offset:
 assert.deepStrictEqual(ghostAt('153+45=¦', { outputMode: 'replace' }), { offset: 7, text: ' → 198' });
 passed += 5;
 
-// 6. Accepting Ghost Preview via Tab and ArrowRight
+// 6. Accepting Ghost Preview via ArrowRight ONLY (Tab is never intercepted)
 function simAcceptKey(markedLine, key, customSettings = {}) {
   const cursor = markedLine.indexOf('¦');
   assert(cursor >= 0, `Missing cursor '¦' in: ${markedLine}`);
@@ -330,53 +347,75 @@ function simAcceptKey(markedLine, key, customSettings = {}) {
   return newLine.slice(0, newCursor) + '¦' + newLine.slice(newCursor);
 }
 
-// End of line: both Tab and ArrowRight accept!
-assert.strictEqual(simAcceptKey('153+45¦', 'Tab'), '153+45=198¦');
+// Tab is never intercepted anywhere
+assert.strictEqual(simAcceptKey('153+45¦', 'Tab'), null);
+assert.strictEqual(simAcceptKey('153+45=¦', 'Tab'), null);
+assert.strictEqual(simAcceptKey('| Молоко | 1000 - 15%¦ |', 'Tab'), null);
+passed += 3;
+
+// End of line: ArrowRight accepts visible preview!
 assert.strictEqual(simAcceptKey('153+45¦', 'ArrowRight'), '153+45=198¦');
-assert.strictEqual(simAcceptKey('153+45=¦', 'Tab'), '153+45=198¦');
 assert.strictEqual(simAcceptKey('153+45=¦', 'ArrowRight'), '153+45=198¦');
 assert.strictEqual(simAcceptKey('153 + 45 ¦', 'ArrowRight'), '153 + 45 = 198¦');
 assert.strictEqual(simAcceptKey('153 + 45 =¦', 'ArrowRight'), '153 + 45 = 198¦');
+assert.strictEqual(simAcceptKey('100-37¦', 'ArrowRight'), '100-37=63¦');
 assert.strictEqual(simAcceptKey('Молоко: 153+45¦', 'ArrowRight', { outputMode: 'replace' }), 'Молоко: 198¦');
-assert.strictEqual(simAcceptKey('Молоко: 153+45=¦', 'Tab', { outputMode: 'replace' }), 'Молоко: 198¦');
+passed += 6;
+
+// Dates, times, phones, and ascending prose ranges ("9-18", "10-15", "2020-2026") never show ghost or hijack ArrowRight!
+assert.strictEqual(ghostAt('2026-11-29¦'), null);
+assert.strictEqual(ghostAt('14:30¦'), null);
+assert.strictEqual(ghostAt('8-800-555-35-35¦'), null);
+assert.strictEqual(ghostAt('Стр. 10-15¦'), null);
+assert.strictEqual(ghostAt('Годы 2020-2026¦'), null);
+assert.strictEqual(simAcceptKey('Стр. 10-15¦', 'ArrowRight'), null);
+// But if user explicitly types '=' after "10-15=", preview & ArrowRight DO work!
+assert.deepStrictEqual(ghostAt('10-15=¦'), { offset: 6, text: '-5' });
+assert.strictEqual(simAcceptKey('10-15=¦', 'ArrowRight'), '10-15=-5¦');
 passed += 8;
 
-// Inside parens / table cells: Tab accepts, while ArrowRight does NOT block stepping right!
-assert.strictEqual(simAcceptKey('Всего (153+45¦)', 'Tab'), 'Всего (153+45=198¦)');
+// Mid-line cursor: ArrowRight NEVER blocks stepping right!
 assert.strictEqual(simAcceptKey('Всего (153+45¦)', 'ArrowRight'), null);
-assert.strictEqual(simAcceptKey('| Молоко | 1000 - 15%¦ |', 'Tab'), '| Молоко | 1000 - 15%=850¦ |');
 assert.strictEqual(simAcceptKey('| Молоко | 1000 - 15%¦ |', 'ArrowRight'), null);
-passed += 4;
-
-// Outdated calculation line: Tab accepts anywhere in math, ArrowRight accepts at very end of line!
-assert.strictEqual(simAcceptKey('253¦+45=198', 'ArrowRight'), null); // Doesn't block moving right over '+45=198'
-assert.strictEqual(simAcceptKey('253¦+45=198', 'Tab'), '253+45=298¦');
+assert.strictEqual(simAcceptKey('253¦+45=198', 'ArrowRight'), null);
 assert.strictEqual(simAcceptKey('153+50=198¦', 'ArrowRight'), '153+50=203¦');
-assert.strictEqual(simAcceptKey('153+45=198¦', 'ArrowRight'), null); // Already accurate -> normal ArrowRight
-assert.strictEqual(simAcceptKey('153+45=198¦', 'Tab'), null); // Already accurate -> normal Tab (e.g. Tabout / next cell)
-passed += 5;
+assert.strictEqual(simAcceptKey('153+45=198¦', 'ArrowRight'), null);
+assert.strictEqual(simAcceptKey('153+45¦', 'ArrowRight', { acceptWithRightArrow: false }), null);
+assert.strictEqual(simAcceptKey('153+45¦', 'ArrowRight', { ghostPreview: 'after-eq' }), null);
+assert.strictEqual(simAcceptKey('153+45=¦', 'ArrowRight', { ghostPreview: 'after-eq' }), '153+45=198¦');
+passed += 8;
 
-// Respects ghostPreview='after-eq' and acceptKeys settings
-assert.strictEqual(simAcceptKey('153+45¦', 'Tab', { ghostPreview: 'after-eq' }), null); // Ghost not shown yet!
-assert.strictEqual(simAcceptKey('153+45=¦', 'Tab', { ghostPreview: 'after-eq' }), '153+45=198¦'); // Ghost IS shown!
-assert.strictEqual(simAcceptKey('153+45¦', 'ArrowRight', { acceptKeys: 'tab' }), null);
-assert.strictEqual(simAcceptKey('153+45¦', 'Tab', { acceptKeys: 'right' }), null);
-assert.strictEqual(simAcceptKey('153+45¦', 'Tab', { acceptKeys: 'off' }), null);
-passed += 5;
+// 7. ReDoS / Huge line (200 KB base64 line) O(1) guard benchmark
+{
+  const hugeLine = '![](data:image/png;base64,' + 'A'.repeat(200000) + '=12345' + ' '.repeat(500) + 'x)';
+  const t0 = Date.now();
+  assert.strictEqual(computeGhostPreview(hugeLine, hugeLine.length, DEFAULT_SETTINGS), null);
+  assert.strictEqual(evaluateLinePrefix(hugeLine, DEFAULT_SETTINGS), null);
+  assert.strictEqual(evaluateCommandLine(hugeLine, DEFAULT_SETTINGS), null);
+  const elapsedMs = Date.now() - t0;
+  assert(elapsedMs < 20, `Huge line guard too slow: ${elapsedMs}ms`);
+  passed++;
+}
 
-// Simulated keydown handler on EditorView
+// 8. Popout window suggestion-container guard & simulated keydown handler
 {
   const plugin = new CalcNotePlugin();
   plugin.settings = Object.assign({}, DEFAULT_SETTINGS);
   let docText = '1000 - 15%';
   let cursorPos = docText.length;
   let prevented = false;
+  let popupOpen = true;
 
   const mockView = {
+    dom: {
+      ownerDocument: {
+        querySelector: (sel) => (sel === '.suggestion-container' && popupOpen ? {} : null),
+      },
+    },
     state: {
       selection: { ranges: [{ anchor: cursorPos, head: cursorPos }], main: { empty: true, head: cursorPos } },
       doc: {
-        lineAt: () => ({ from: 0, to: docText.length, text: docText }),
+        lineAt: () => ({ from: 0, to: docText.length, length: docText.length, text: docText }),
       },
     },
     dispatch: (tr) => {
@@ -386,15 +425,23 @@ passed += 5;
     },
   };
 
-  const handled = plugin.handleGhostAcceptKeydown(
-    { key: 'ArrowRight', preventDefault: () => { prevented = true; } },
-    mockView
+  // While suggestion popup is open in popout window -> must NOT intercept ArrowRight
+  assert.strictEqual(
+    plugin.handleGhostAcceptKeydown({ key: 'ArrowRight', preventDefault: () => { prevented = true; } }, mockView),
+    false
   );
-  assert.strictEqual(handled, true);
+  assert.strictEqual(prevented, false);
+
+  // Once popup closes -> ArrowRight accepts!
+  popupOpen = false;
+  assert.strictEqual(
+    plugin.handleGhostAcceptKeydown({ key: 'ArrowRight', preventDefault: () => { prevented = true; } }, mockView),
+    true
+  );
   assert.strictEqual(prevented, true);
   assert.strictEqual(docText, '1000 - 15%=850');
   assert.strictEqual(cursorPos, '1000 - 15%=850'.length);
-  passed++;
+  passed += 2;
 }
 
 console.log(`ALL ${passed} TESTS PASSED SUCCESSFULLY!`);

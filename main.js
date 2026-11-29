@@ -11,10 +11,12 @@ try {
   isolateHistory = null;
 }
 
+const MAX_LINE_LENGTH = 2000;
+
 const DEFAULT_SETTINGS = {
   enabled: true,
   ghostPreview: 'typing',      // 'typing' | 'after-eq' | 'off'
-  acceptKeys: 'tab-and-right', // 'tab-and-right' | 'tab' | 'right' | 'off'
+  acceptWithRightArrow: true,  // Accept visible ghost preview with ArrowRight at end of line
   trigger: '==',
   outputMode: 'keep',          // 'keep' -> 153+45=198 | 'replace' -> 198
   spaceMode: 'auto',           // 'auto' | 'none' | 'space'
@@ -26,7 +28,7 @@ const DEFAULT_SETTINGS = {
   notifyOnError: true,
 };
 
-const FUNCTIONS = {
+const FUNCTIONS = Object.assign(Object.create(null), {
   sqrt: (args) => (args.length === 1 && args[0] >= 0 ? Math.sqrt(args[0]) : NaN),
   корень: (args) => (args.length === 1 && args[0] >= 0 ? Math.sqrt(args[0]) : NaN),
   abs: (args) => (args.length === 1 ? Math.abs(args[0]) : NaN),
@@ -66,7 +68,7 @@ const FUNCTIONS = {
   сумма: (args) => (args.length >= 1 ? args.reduce((a, b) => a + b, 0) : NaN),
   avg: (args) => (args.length >= 1 ? args.reduce((a, b) => a + b, 0) / args.length : NaN),
   сред: (args) => (args.length >= 1 ? args.reduce((a, b) => a + b, 0) / args.length : NaN),
-};
+});
 
 const CURRENCY_RE = /^[₽$€£₸₴¥]/;
 const WS_CHAR_RE = /[ \t\u00A0]/;
@@ -74,13 +76,14 @@ const IDENT_START_RE = /[a-zA-Zа-яА-ЯёЁ_]/;
 const IDENT_PART_RE = /[a-zA-Zа-яА-ЯёЁ0-9_]/;
 
 /**
- * Checks whether a line prefix has an unclosed inline backtick or unclosed ==highlight==
- * outside inline code spans.
+ * Checks whether a line prefix has an unclosed inline backtick, unclosed ==highlight==,
+ * or unclosed %%comment%% outside inline code spans.
  */
 function hasUnclosedInlineMarkup(text) {
   let inCode = false;
   let codeTicks = 0;
   let highlightCount = 0;
+  let commentCount = 0;
   let i = 0;
   while (i < text.length) {
     if (text[i] === '`') {
@@ -103,9 +106,14 @@ function hasUnclosedInlineMarkup(text) {
       i += 2;
       continue;
     }
+    if (!inCode && text[i] === '%' && text[i + 1] === '%') {
+      commentCount++;
+      i += 2;
+      continue;
+    }
     i++;
   }
-  return inCode || (highlightCount % 2 === 1);
+  return inCode || (highlightCount % 2 === 1) || (commentCount % 2 === 1);
 }
 
 /**
@@ -150,12 +158,30 @@ function tokenizeSegment(segment, options = {}) {
       continue;
     }
 
-    // Protect multi-dot sequences like dates (12.11.2026) or IPs (192.168.0.1)
+    // Protect dates (2026-11-29, 29-11-2026, 29/11/2026), multi-dot versions/IPs (12.11.2026),
+    // phone-like hyphen chains (8-800-555-35-35, +7-999-123-45-67), and leading-zero codes (05, 007)
+    if (ch === '+' && /^\+\d{1,3}(?:-\d{2,4}){3,}/.test(segment.slice(pos))) {
+      const phone = /^\+\d{1,3}(?:-\d{2,4}){3,}/.exec(segment.slice(pos));
+      tokens.push({ type: 'UNKNOWN', start: pos, end: pos + phone[0].length });
+      pos += phone[0].length;
+      continue;
+    }
     if (/\d/.test(ch)) {
-      const multiDot = /^\d+(?:[.,]\d+){2,}/.exec(segment.slice(pos));
-      if (multiDot) {
-        tokens.push({ type: 'UNKNOWN', start: pos, end: pos + multiDot[0].length });
-        pos += multiDot[0].length;
+      const restFromDigit = segment.slice(pos);
+      const dateOrCode =
+        /^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{4}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,4}:\d{1,4}(?::\d{1,4})*|\d+(?:[.,]\d+){2,}|\d{1,4}(?:-\d{2,4}){3,})(?!\d)/.exec(
+          restFromDigit
+        );
+      if (dateOrCode) {
+        tokens.push({ type: 'UNKNOWN', start: pos, end: pos + dateOrCode[0].length });
+        pos += dateOrCode[0].length;
+        continue;
+      }
+      // Leading zero before another digit (e.g. "05", "09" in dates/times/codes, not "0.5" or "0,5")
+      if (ch === '0' && pos + 1 < len && /\d/.test(segment[pos + 1])) {
+        const leadingZeroSeq = /^0\d+(?:[.,]\d+)?/.exec(restFromDigit);
+        tokens.push({ type: 'UNKNOWN', start: pos, end: pos + leadingZeroSeq[0].length });
+        pos += leadingZeroSeq[0].length;
         continue;
       }
     }
@@ -272,16 +298,9 @@ function tokenizeSegment(segment, options = {}) {
       pos++;
       continue;
     }
-    // Colon (:): division when symmetric (100:4 or 100 : 4), prose colon when "word: " or "1: 153"
+    // Colon (:) is always treated as prose punctuation (times 14:30, ratios 16:9, labels "Итого: ")
     if (ch === ':') {
-      const leftSpace = pos > 0 && WS_CHAR_RE.test(segment[pos - 1]);
-      const rightSpace = pos + 1 < len && WS_CHAR_RE.test(segment[pos + 1]);
-      const atEdge = pos === 0 || pos + 1 >= len;
-      if (!atEdge && ((leftSpace && rightSpace) || (!leftSpace && !rightSpace))) {
-        tokens.push({ type: 'OP', op: '/', start: pos, end: pos + 1 });
-      } else {
-        tokens.push({ type: 'UNKNOWN', start: pos, end: pos + 1 });
-      }
+      tokens.push({ type: 'UNKNOWN', start: pos, end: pos + 1 });
       pos++;
       continue;
     }
@@ -669,7 +688,8 @@ function parseAndEvaluateTokens(tokens) {
 }
 
 /**
- * Formats a numeric result eliminating IEEE-754 floating-point noise (like 0.30000000000000004).
+ * Formats a numeric result eliminating IEEE-754 floating-point noise (like 0.30000000000000004)
+ * while preserving full 53-bit integer precision up to Number.MAX_SAFE_INTEGER.
  */
 function formatNumber(value, settings = DEFAULT_SETTINGS, usedCommaInExpr = false) {
   if (!Number.isFinite(value)) return null;
@@ -678,16 +698,26 @@ function formatNumber(value, settings = DEFAULT_SETTINGS, usedCommaInExpr = fals
   const maxDecimals = Math.max(0, Math.min(12, Number.isInteger(settings.maxDecimals) ? settings.maxDecimals : 6));
 
   let str;
-  if (Math.abs(value) >= 1e15 || (value !== 0 && Math.abs(value) < Math.pow(10, -Math.max(maxDecimals, 6)))) {
-    str = Number(value.toPrecision(10)).toString();
+  if (Number.isSafeInteger(value)) {
+    str = value.toString();
+  } else if (
+    Math.abs(value) > Number.MAX_SAFE_INTEGER ||
+    (value !== 0 && Math.abs(value) < Math.pow(10, -Math.max(maxDecimals, 6)))
+  ) {
+    str = Number(value.toPrecision(15)).toString();
   } else {
-    // First strip IEEE-754 float noise at 12 significant digits, then round to maxDecimals
-    const cleaned = Number(value.toPrecision(12));
-    const factor = Math.pow(10, maxDecimals);
-    const rounded = Math.round((cleaned + Math.sign(cleaned) * Number.EPSILON) * factor) / factor;
-    str = rounded.toFixed(maxDecimals);
-    if (maxDecimals > 0 && str.includes('.')) {
-      str = str.replace(/\.?0+$/, '');
+    const absVal = Math.abs(value);
+    const intDigits = absVal >= 1 ? Math.floor(Math.log10(absVal)) + 1 : 0;
+    const effectiveDecimals = Math.min(maxDecimals, Math.max(0, 15 - intDigits));
+    const cleaned = Number(value.toPrecision(15));
+    if (Number.isSafeInteger(cleaned)) {
+      str = cleaned.toString();
+    } else if (effectiveDecimals === 0) {
+      str = Math.round(cleaned).toString();
+    } else {
+      const factor = Math.pow(10, effectiveDecimals);
+      const rounded = Math.round((cleaned + Math.sign(cleaned) * Number.EPSILON) * factor) / factor;
+      str = rounded.toFixed(effectiveDecimals).replace(/\.?0+$/, '');
     }
     if (str === '-0') str = '0';
   }
@@ -725,9 +755,11 @@ function formatNumber(value, settings = DEFAULT_SETTINGS, usedCommaInExpr = fals
  * @param {object} [opts] - { allowBareNumber?: boolean }
  */
 function evaluateLinePrefix(linePrefix, settings = DEFAULT_SETTINGS, opts = {}) {
-  if (typeof linePrefix !== 'string' || linePrefix.length === 0) return null;
+  if (typeof linePrefix !== 'string' || linePrefix.length === 0 || linePrefix.length > MAX_LINE_LENGTH) {
+    return null;
+  }
 
-  // Do not trigger inside unclosed inline code (`...`) or unclosed ==highlight==
+  // Do not trigger inside unclosed inline code (`...`), ==highlight==, or %%comment%%
   if (settings.ignoreCodeAndMath !== false && hasUnclosedInlineMarkup(linePrefix)) {
     return null;
   }
@@ -775,6 +807,19 @@ function evaluateLinePrefix(linePrefix, settings = DEFAULT_SETTINGS, opts = {}) 
 
   const candidates = allTokens.slice(startTokIdx);
   if (candidates.length === 0) return null;
+
+  // O(1) fast-reject if the last token cannot legally end an expression (e.g. "1+2+3+")
+  const lastTok = candidates[candidates.length - 1];
+  if (
+    lastTok.type === 'OP' ||
+    lastTok.type === 'LPAREN' ||
+    lastTok.type === 'SQRT' ||
+    lastTok.type === 'FUNC' ||
+    lastTok.type === 'COMMA' ||
+    lastTok.type === 'SEMI'
+  ) {
+    return null;
+  }
 
   let sawDivZero = false;
 
@@ -840,10 +885,25 @@ function evaluateLinePrefix(linePrefix, settings = DEFAULT_SETTINGS, opts = {}) 
       replacementText = `${eqStr}${formattedResult}`;
     }
 
+    const isTightAscendingRange =
+      subTokens.length === 3 &&
+      subTokens[0].type === 'NUMBER' &&
+      subTokens[1].type === 'OP' &&
+      subTokens[1].op === '-' &&
+      segment[subTokens[1].start] === '-' &&
+      subTokens[2].type === 'NUMBER' &&
+      subTokens[0].end === subTokens[1].start &&
+      subTokens[1].end === subTokens[2].start &&
+      Number.isInteger(subTokens[0].value) &&
+      Number.isInteger(subTokens[2].value) &&
+      subTokens[0].value > 0 &&
+      subTokens[0].value < subTokens[2].value;
+
     return {
       ok: true,
       value: parsed.value,
       usedComma: parsed.usedComma,
+      isTightAscendingRange,
       exprStartOffset,
       exprEndOffset,
       exprText,
@@ -861,6 +921,12 @@ function evaluateLinePrefix(linePrefix, settings = DEFAULT_SETTINGS, opts = {}) 
   return null;
 }
 
+const TRAILING_NUM_SRC = '[-−]?\\d(?:[\\d \\u00A0_]*\\d)?(?:[.,]\\d+)?(?:[eE][+-]?\\d+)?';
+const EXISTING_EQ_LINE_RE = new RegExp(`^(.*?)=([ \\t\\u00A0]*(${TRAILING_NUM_SRC}))[ \\t\\u00A0]*$`);
+const STALE_AFTER_EQ_RE = new RegExp(`^([ \\t\\u00A0]*(${TRAILING_NUM_SRC}))[ \\t\\u00A0]*$`);
+const STALE_REPLACE_LEN_RE = new RegExp(`^[ \\t\\u00A0]*${TRAILING_NUM_SRC}(?=[ \\t\\u00A0]*$)`);
+const SUM_EQ_END_RE = new RegExp(`=[ \\t\\u00A0]*(${TRAILING_NUM_SRC})[ \\t\\u00A0]*[₽$€£₸₴¥]?$`);
+
 /**
  * Evaluates a full single line when invoked explicitly via Command Palette:
  * - "153+45==" -> "153+45=198"
@@ -868,6 +934,7 @@ function evaluateLinePrefix(linePrefix, settings = DEFAULT_SETTINGS, opts = {}) 
  * - "153+50" -> "153+50=203"
  */
 function evaluateCommandLine(lineText, settings = DEFAULT_SETTINGS) {
+  if (typeof lineText !== 'string' || lineText.length === 0 || lineText.length > MAX_LINE_LENGTH) return null;
   const trigger = settings.trigger || '==';
   const trailingWsMatch = /[ \t\u00A0]*$/.exec(lineText);
   const trailingWs = trailingWsMatch ? trailingWsMatch[0] : '';
@@ -884,7 +951,7 @@ function evaluateCommandLine(lineText, settings = DEFAULT_SETTINGS) {
   }
 
   // 2. Line ends with "=<existing number>" (e.g. "153+50=198" or "153 + 50 = 1 980,5") -> recalculate!
-  const existingResMatch = /^(.*?)(=)[ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?(?:[eE][+-]?\d+)?)$/.exec(core);
+  const existingResMatch = EXISTING_EQ_LINE_RE.exec(core);
   if (existingResMatch && !existingResMatch[1].endsWith('=')) {
     const prefix = existingResMatch[1];
     const res = evaluateLinePrefix(prefix, settings);
@@ -906,6 +973,7 @@ function evaluateCommandLine(lineText, settings = DEFAULT_SETTINGS) {
  * Extracts a numeric value for a line when summing multiple selected lines.
  */
 function extractLineValueForSum(lineText, settings = DEFAULT_SETTINGS) {
+  if (typeof lineText !== 'string' || lineText.length > MAX_LINE_LENGTH) return null;
   const trimmed = lineText.trim();
   if (!trimmed) return null;
 
@@ -913,7 +981,7 @@ function extractLineValueForSum(lineText, settings = DEFAULT_SETTINGS) {
   if (/^(?:итого|всего|сумма|total|sum)\s*[:=—-]/i.test(trimmed)) return null;
 
   // 1. If line ends with "=<number>", take that result
-  const eqMatch = /=[ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?)[ \t\u00A0]*[₽$€£₸₴¥]?$/.exec(trimmed);
+  const eqMatch = SUM_EQ_END_RE.exec(trimmed);
   if (eqMatch) {
     const usedComma = eqMatch[1].includes(',');
     const val = Number(eqMatch[1].replace('−', '-').replace(/[ \u00A0_]/g, '').replace(',', '.'));
@@ -935,7 +1003,7 @@ function extractLineValueForSum(lineText, settings = DEFAULT_SETTINGS) {
  */
 function computeGhostPreview(lineText, cursorOffset, settings = DEFAULT_SETTINGS) {
   if (!settings || !settings.enabled || settings.ghostPreview === 'off') return null;
-  if (typeof lineText !== 'string' || lineText.length === 0) return null;
+  if (typeof lineText !== 'string' || lineText.length === 0 || lineText.length > MAX_LINE_LENGTH) return null;
   if (cursorOffset < 0 || cursorOffset > lineText.length) return null;
 
   const trigger = settings.trigger || '==';
@@ -991,7 +1059,7 @@ function computeGhostPreview(lineText, cursorOffset, settings = DEFAULT_SETTINGS
 
     // Outdated result right after '=' ("153+50=|198" -> " → 203" at end of line)
     if (partialLen === 1 && before.endsWith('=')) {
-      const staleMatch = /^([ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?))[ \t\u00A0]*$/.exec(after);
+      const staleMatch = STALE_AFTER_EQ_RE.exec(after);
       if (staleMatch) {
         const res = evaluateLinePrefix(prefix, settings);
         if (!res || !res.ok) return null;
@@ -1012,7 +1080,8 @@ function computeGhostPreview(lineText, cursorOffset, settings = DEFAULT_SETTINGS
 
   if (isCleanTail) {
     const res = evaluateLinePrefix(before, settings);
-    if (res && res.ok) {
+    // Skip prose ranges like "9-18", "10-15", "2020-2026" until user explicitly types '='
+    if (res && res.ok && !res.isTightAscendingRange) {
       let ghostText;
       if (settings.outputMode === 'replace') {
         ghostText = ` → ${res.formattedResult}`;
@@ -1031,7 +1100,7 @@ function computeGhostPreview(lineText, cursorOffset, settings = DEFAULT_SETTINGS
   }
 
   // Editing an existing "expr=oldResult" line (e.g. "253|+45=198" or "153+50=198|" -> " → 298")
-  const existingLineMatch = /^(.*?)=([ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?))[ \t\u00A0]*$/.exec(lineText);
+  const existingLineMatch = EXISTING_EQ_LINE_RE.exec(lineText);
   if (existingLineMatch && !existingLineMatch[1].endsWith('=')) {
     const exprSide = existingLineMatch[1];
     const res = evaluateLinePrefix(exprSide, settings);
@@ -1047,21 +1116,18 @@ function computeGhostPreview(lineText, cursorOffset, settings = DEFAULT_SETTINGS
 }
 
 /**
- * Computes the line-relative text replacement when the user presses Tab or ArrowRight
- * while a Ghost Preview is currently visible.
+ * Computes the line-relative text replacement when the user presses ArrowRight
+ * at the very end of the line while a Ghost Preview is currently visible.
  * Returns { fromOffset, toOffset, insertText } or null.
  */
 function computeGhostAcceptChange(lineText, cursorOffset, key, settings = DEFAULT_SETTINGS) {
   if (!settings || !settings.enabled || settings.ghostPreview === 'off') return null;
+  if (settings.acceptWithRightArrow === false) return null;
+  if (key !== 'ArrowRight') return null;
+  if (typeof lineText !== 'string' || lineText.length === 0 || lineText.length > MAX_LINE_LENGTH) return null;
 
-  const acceptKeys = settings.acceptKeys || 'tab-and-right';
-  if (acceptKeys === 'off') return null;
-  if (key === 'Tab' && acceptKeys !== 'tab-and-right' && acceptKeys !== 'tab') return null;
-  if (key === 'ArrowRight' && acceptKeys !== 'tab-and-right' && acceptKeys !== 'right') return null;
-  if (key !== 'Tab' && key !== 'ArrowRight') return null;
-
-  // ArrowRight must NEVER block normal horizontal cursor movement when characters exist to the right
-  if (key === 'ArrowRight' && cursorOffset < lineText.length) {
+  // ArrowRight ONLY accepts at the very end of the line; never blocks horizontal navigation
+  if (cursorOffset !== lineText.length) {
     return null;
   }
 
@@ -1070,8 +1136,7 @@ function computeGhostAcceptChange(lineText, cursorOffset, key, settings = DEFAUL
   if (!ghost) return null;
 
   const trigger = settings.trigger || '==';
-  const before = lineText.slice(0, cursorOffset);
-  const after = lineText.slice(cursorOffset);
+  const before = lineText;
 
   // Detect partial trigger before cursor (e.g. "153+45=|")
   let partialLen = 0;
@@ -1087,50 +1152,36 @@ function computeGhostAcceptChange(lineText, cursorOffset, key, settings = DEFAUL
     }
   }
 
-  const isCleanTail = /^[ \t\u00A0]*(?:\)+[ \t\u00A0]*)?(?:\|.*)?$/.test(after);
-
   if (partialLen > 0) {
     const prefix = before.slice(0, before.length - partialLen);
     const res = evaluateLinePrefix(prefix, settings);
     if (!res || !res.ok) return null;
-
-    if (isCleanTail) {
-      return {
-        fromOffset: res.replacementFrom,
-        toOffset: cursorOffset,
-        insertText: res.replacementText,
-      };
-    }
-
-    // Outdated result right after '=' ("153+50=|198")
     return {
       fromOffset: res.replacementFrom,
-      toOffset: lineText.length,
+      toOffset: cursorOffset,
       insertText: res.replacementText,
     };
   }
 
-  if (isCleanTail) {
-    const res = evaluateLinePrefix(before, settings);
-    if (res && res.ok) {
-      return {
-        fromOffset: res.replacementFrom,
-        toOffset: cursorOffset,
-        insertText: res.replacementText,
-      };
-    }
+  const res = evaluateLinePrefix(before, settings);
+  if (res && res.ok && !res.isTightAscendingRange) {
+    return {
+      fromOffset: res.replacementFrom,
+      toOffset: cursorOffset,
+      insertText: res.replacementText,
+    };
   }
 
-  // Outdated calculation line ("253|+45=198" or "153+50=198|")
-  const existingLineMatch = /^(.*?)=([ \t\u00A0]*([-−]?\d[\d \u00A0_]*(?:[.,]\d+)?))[ \t\u00A0]*$/.exec(lineText);
+  // Outdated calculation line at end of line ("153+50=198|")
+  const existingLineMatch = EXISTING_EQ_LINE_RE.exec(lineText);
   if (existingLineMatch && !existingLineMatch[1].endsWith('=')) {
     const exprSide = existingLineMatch[1];
-    const res = evaluateLinePrefix(exprSide, settings);
-    if (res && res.ok) {
+    const existingRes = evaluateLinePrefix(exprSide, settings);
+    if (existingRes && existingRes.ok) {
       return {
-        fromOffset: res.replacementFrom,
+        fromOffset: existingRes.replacementFrom,
         toOffset: lineText.length,
-        insertText: res.replacementText,
+        insertText: existingRes.replacementText,
       };
     }
   }
@@ -1194,6 +1245,9 @@ function createGhostPreviewExtension(plugin) {
         }
 
         const line = state.doc.lineAt(head);
+        if (line.length === 0 || line.length > MAX_LINE_LENGTH) {
+          return Decoration.none;
+        }
         const cursorOffset = head - line.from;
         const ghost = computeGhostPreview(line.text, cursorOffset, settings);
         if (!ghost) {
@@ -1233,10 +1287,12 @@ function isProtectedEditorContext(state, pos) {
             p === 'inline-code' ||
             p === 'hmd-indented-code' ||
             p === 'math' ||
+            p === 'comment' ||
+            p === 'hmd-comment' ||
             p === 'frontmatter' ||
             p === 'hmd-frontmatter' ||
-            /^(?:HyperMD|hmd)-(?:codeblock|math|frontmatter)(?:-|$)/.test(p) ||
-            /CodeBlock|FencedCode|InlineCode/i.test(p)
+            /^(?:HyperMD|hmd)-(?:codeblock|math|frontmatter|comment)(?:-|$)/.test(p) ||
+            /CodeBlock|FencedCode|InlineCode|Comment/i.test(p)
           ) {
             return true;
           }
@@ -1300,11 +1356,13 @@ class CalcNotePlugin extends Plugin {
 
   handleGhostAcceptKeydown(event, view) {
     if (!this.settings.enabled || this.settings.ghostPreview === 'off') return false;
-    if (event.key !== 'Tab' && event.key !== 'ArrowRight') return false;
+    if (this.settings.acceptWithRightArrow === false) return false;
+    if (event.key !== 'ArrowRight') return false;
     if (event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
 
-    // Never steal Tab/ArrowRight from Obsidian's native autocomplete / suggestion popups
-    if (typeof document !== 'undefined' && document.querySelector('.suggestion-container')) {
+    // Never steal ArrowRight from Obsidian's native autocomplete / suggestion popups (supports popout windows)
+    const ownerDoc = (view && view.dom && view.dom.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+    if (ownerDoc && ownerDoc.querySelector('.suggestion-container')) {
       return false;
     }
 
@@ -1312,11 +1370,13 @@ class CalcNotePlugin extends Plugin {
     if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
 
     const head = state.selection.main.head;
+    const line = state.doc.lineAt(head);
+    if (head !== line.to || line.length === 0 || line.length > MAX_LINE_LENGTH) return false;
+
     if (this.settings.ignoreCodeAndMath && isProtectedEditorContext(state, head)) {
       return false;
     }
 
-    const line = state.doc.lineAt(head);
     const cursorOffset = head - line.from;
     const accept = computeGhostAcceptChange(line.text, cursorOffset, event.key, this.settings);
     if (!accept) return false;
@@ -1353,6 +1413,7 @@ class CalcNotePlugin extends Plugin {
 
     const state = view.state;
     const line = state.doc.lineAt(from);
+    if (line.length > MAX_LINE_LENGTH) return false;
 
     let beforeTriggerPos = -1;
 
@@ -1399,7 +1460,7 @@ class CalcNotePlugin extends Plugin {
 
     // If cursor was right after '=' in an existing "153+50=|198" at line end, overwrite the old result too
     const afterTriggerInOldDoc = state.doc.sliceString(from, line.to);
-    const staleResultMatch = /^[ \t\u00A0]*[-−]?\d[\d \u00A0_]*(?:[.,]\d+)?(?=[ \t\u00A0]*$)/.exec(afterTriggerInOldDoc);
+    const staleResultMatch = STALE_REPLACE_LEN_RE.exec(afterTriggerInOldDoc);
     const extraReplaceLen = staleResultMatch ? staleResultMatch[0].length : 0;
 
     // Step 1: Commit raw typed trigger as its own undo history step so Ctrl+Z restores "153+45=="
@@ -1438,12 +1499,19 @@ class CalcNotePlugin extends Plugin {
     if (!this.settings.enabled || !update.docChanged) return;
 
     let isTypingInput = false;
+    let insertedEqChars = 0;
     for (const tr of update.transactions) {
       if (tr.isUserEvent('calcnote') || tr.isUserEvent('undo') || tr.isUserEvent('redo') || tr.isUserEvent('delete')) {
         return;
       }
       if (tr.isUserEvent('input.type')) {
         isTypingInput = true;
+        tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+          const s = inserted.toString();
+          for (let i = 0; i < s.length; i++) {
+            if (s[i] === '=') insertedEqChars++;
+          }
+        });
       }
     }
     if (!isTypingInput) return;
@@ -1454,7 +1522,7 @@ class CalcNotePlugin extends Plugin {
     const trigger = this.settings.trigger || '==';
     const head = state.selection.main.head;
     const line = state.doc.lineAt(head);
-    if (head - trigger.length < line.from) return;
+    if (line.length > MAX_LINE_LENGTH || head - trigger.length < line.from) return;
 
     const justBeforeCursor = state.doc.sliceString(head - trigger.length, head);
     if (justBeforeCursor !== trigger) return;
@@ -1464,9 +1532,9 @@ class CalcNotePlugin extends Plugin {
       return;
     }
 
-    // Handle Obsidian's autoPairMarkdown if IME inserted "==|=="
+    // Only consume trailing "==" if autoPairMarkdown actually inserted extra '=' in this transaction
     let replaceEnd = head;
-    if (trigger === '==' && state.doc.sliceString(head, head + 2) === '==') {
+    if (trigger === '==' && insertedEqChars >= 2 && state.doc.sliceString(head, head + 2) === '==') {
       replaceEnd = head + 2;
     } else if (trigger.endsWith('=') && state.doc.sliceString(head, head + 1) === '=') {
       return;
@@ -1590,9 +1658,9 @@ class CalcNoteSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl('h2', { text: 'CalcNote — Инлайн-калькулятор' });
+    new Setting(containerEl).setName('Инлайн-калькулятор').setHeading();
     containerEl.createEl('p', {
-      text: 'Пиши математические выражения прямо в тексте заметки и ставь в конце двойное равно (==), например: 153+45== → 153+45=198. Ctrl+Z возвращает исходный текст с ==.',
+      text: 'Пиши математические выражения прямо в тексте заметки и ставь в конце двойное равно (==) или стрелку вправо (→), например: 153+45== → 153+45=198. Ctrl+Z возвращает исходный текст.',
     });
 
     new Setting(containerEl)
@@ -1621,19 +1689,13 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Подстановка предпросмотра клавишами')
-      .setDesc('Когда бледный ответ уже показан, его можно сразу вставить нажатием Tab или стрелки вправо (→ — только в самом конце строки).')
-      .addDropdown((drop) =>
-        drop
-          .addOption('tab-and-right', 'Tab и стрелка вправо (→)')
-          .addOption('tab', 'Только Tab')
-          .addOption('right', 'Только стрелка вправо (→)')
-          .addOption('off', 'Выключено (только через ==)')
-          .setValue(this.plugin.settings.acceptKeys)
-          .onChange(async (value) => {
-            this.plugin.settings.acceptKeys = value;
-            await this.plugin.saveSettings();
-          })
+      .setName('Подстановка предпросмотра стрелкой вправо (→)')
+      .setDesc('Когда в конце строки показан бледный ответ, нажатие → сразу вставляет его в заметку (если справа от курсора есть текст, стрелка двигает курсор как обычно).')
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.acceptWithRightArrow).onChange(async (value) => {
+          this.plugin.settings.acceptWithRightArrow = value;
+          await this.plugin.saveSettings();
+        })
       );
 
     new Setting(containerEl)
@@ -1767,7 +1829,7 @@ class CalcNoteSettingTab extends PluginSettingTab {
     this.updateSandboxPreview();
 
     // Cheat sheet table
-    containerEl.createEl('h3', { text: 'Что умеет CalcNote' });
+    new Setting(containerEl).setName('Что умеет CalcNote').setHeading();
     const table = containerEl.createEl('table', { cls: 'calcnote-examples' });
     const thead = table.createEl('thead').createEl('tr');
     thead.createEl('th', { text: 'Что пишем' });
@@ -1777,7 +1839,7 @@ class CalcNoteSettingTab extends PluginSettingTab {
     const trig = this.plugin.settings.trigger || '==';
     const examples = [
       [`153+45${trig}`, '153+45=198', 'Базовая арифметика (+, -, *, /)'],
-      [`100:4${trig}`, '100:4=25', 'Деление через :, ÷, /, умножение ×, ·, *'],
+      [`100/4${trig}`, '100/4=25', 'Деление через /, ÷, умножение ×, ·, *'],
       [`12,5 * 4${trig}`, '12,5 * 4=50', 'Дробные числа через запятую и точку'],
       [`1000 - 15%${trig}`, '1000 - 15%=850', 'Прибавление и вычитание процентов (+%, -%)'],
       [`15% от 2400${trig}`, '15% от 2400=360', 'Процент от числа («от» / «of» или 2400 * 15%)'],

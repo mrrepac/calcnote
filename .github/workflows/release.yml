@@ -16,6 +16,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validate tag against manifest.json and versions.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tag = process.env.TAG;
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+            if (tag.startsWith("v")) {
+              throw new Error(`Obsidian release tag must not start with "v": got "${tag}", expected "${manifest.version}"`);
+            }
+            if (manifest.version !== tag) {
+              throw new Error(`Tag "${tag}" does not match manifest.json version "${manifest.version}"`);
+            }
+            if (!Object.prototype.hasOwnProperty.call(versions, tag)) {
+              throw new Error(`Version "${tag}" is missing in versions.json`);
+            }
+            console.log(`Tag "${tag}" matches manifest.json and versions.json.`);
+          '
+
       - name: Run tests
         run: node tests/calcnote.test.cjs
 
