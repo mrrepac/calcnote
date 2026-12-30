@@ -1,62 +1,66 @@
 # CalcNote
 
-Инлайн-калькулятор для **Obsidian** с живым призрачным предпросмотром: пока набираешь формулу, справа сразу светится бледная подсказка с ответом, а зафиксировать её в заметке можно через **`==`** или **стрелку вправо (`→`)**.
+Inline calculator for **Obsidian** with a live ghost preview: as you type an expression, a dimmed result appears to the right of the cursor, and you can commit it into your note with **`==`** or the **right arrow key (`→`)**.
 
 ```text
-153+45            →  бледный предпросмотр =198 (нажми → или ==)
-153+45==          →  153+45=198 (записано в заметку)
+153+45            →  dimmed preview =198 (press → or ==)
+153+45==          →  153+45=198 (written into the note)
 1000 - 15%==      →  1000 - 15%=850
-15% от 2400==     →  15% от 2400=360
-Молоко — 12,5*4== →  Молоко — 12,5*4=50
+20% of 450==      →  20% of 450=90
+Groceries: 12.5*4== →  Groceries: 12.5*4=50
 ```
 
-Работает на **Desktop** и **Mobile**, не требует внешних зависимостей и не конфликтует с датами (`2026-11-29`), временем (`14:30`), диапазонами (`10-15`), таблицами, Markdown-выделением `==текст==`, блоками кода и плагинами автопарных символов. Одно нажатие `Ctrl+Z` откатывает подстановку.
+Works on **desktop** and **mobile** with zero external dependencies. It stays out of the way of dates (`2026-11-29`), times (`14:30`), ranges (`10-15`), Markdown highlights (`==text==`), tables, code blocks, frontmatter, LaTeX math, and auto-pair plugins. A single `Ctrl+Z` (`Cmd+Z`) undoes the inserted answer.
+
+The interface follows Obsidian's language: English by default, Russian when Obsidian is set to Russian.
 
 ---
 
-## Возможности
+## Features
 
-| Пример ввода | Результат | Что поддерживается |
+| Input | Result | Supported syntax |
 | --- | --- | --- |
-| `153+45==` | `153+45=198` | Арифметика `+`, `-`, `−`, `*`, `×`, `·`, `/`, `÷` |
-| `153 + 45 ==` | `153 + 45 = 198` | Автосохранение стиля пробелов вокруг `=` |
-| `12,5 + 0,25==` | `12,5 + 0,25=12,75` | Дроби с запятой и точкой, защита от шума IEEE-754 (`0.1+0.2=0.3`) |
-| `35 000 + 4 500==` | `35 000 + 4 500=39500` | Пробелы и `_` в больших числах, знаки валют (`₽`, `$`, `€` и др.) |
-| `1000 + 15%==` / `1000 - 20%==` | `1150` / `800` | Калькуляторные проценты (наценка и скидка) |
-| `15% от 2400==` / `20% of 450==` | `360` / `90` | Доля от числа (`от`, `of`, `* 15%`) |
-| `2^10 + √144==` | `2^10 + √144=1036` | Степени (`^`, `**`), корни (`√`, `sqrt`, `корень`), остаток (`mod`, `ост`) |
-| `2(3+4)==`, `sin(30°)==` | `14`, `0.5` | Неявное умножение у скобок, градусы `°`, константа `pi` / `π` |
-| `сред(10, 20, 30)==` | `сред(10, 20, 30)=20` | Функции: `сумма`/`sum`, `сред`/`avg`, `окр`/`round`, `мин`/`min`, `макс`/`max`, `abs`, `ln`, `log` |
-| `- Билеты: 1500+450==` | `- Билеты: 1500+450=1950` | Работа внутри обычного текста, списков, чекбоксов, цитат и таблиц |
-| `153+45=198+10==` | `153+45=198+10=208` | Цепочки вычислений и быстрый пересчёт старого ответа |
+| `153+45==` | `153+45=198` | Arithmetic `+`, `-`, `−`, `*`, `×`, `·`, `/`, `÷` |
+| `153 + 45 ==` | `153 + 45 = 198` | Preserves spacing style around `=` |
+| `12,5 + 0,25==` | `12,5 + 0,25=12,75` | Dot and comma decimals, IEEE-754 noise cleanup (`0.1+0.2=0.3`) |
+| `35 000 + 4 500==` | `35 000 + 4 500=39500` | Spaces and `_` in large numbers, currency symbols (`$`, `€`, `£`, `₽`, `¥`) |
+| `1000 + 15%==` / `1000 - 20%==` | `1150` / `800` | Calculator-style percentage markups and discounts |
+| `20% of 450==` / `15% от 2400==` | `90` / `360` | Percentage of a number (`of`, `от`, `* 15%`) |
+| `2^10 + √144==` | `2^10 + √144=1036` | Powers (`^`, `**`), roots (`√`, `sqrt`), modulo (`mod`) |
+| `2(3+4)==`, `sin(30°)==` | `14`, `0.5` | Implicit multiplication, degrees `°`, `pi` / `π` |
+| `avg(10, 20, 30)==` | `avg(10, 20, 30)=20` | Functions: `sum`, `avg`, `round`, `floor`, `ceil`, `min`, `max`, `abs`, `ln`, `log` |
+| `- Tickets: 1500+450==` | `- Tickets: 1500+450=1950` | Works inline after prose, list items, task checkboxes, blockquotes, and table cells |
+| `153+45=198+10==` | `153+45=198+10=208` | Chained calculations and instant recalculation of edited expressions |
 
-## Команды (`Ctrl+P`)
+## Commands
 
-- **CalcNote: Посчитать выражение (на строке или в выделении)** — считает формулу даже без ввода `==` или пересчитывает изменённое выражение вида `153+50=198` → `153+50=203` (работает и по многострочному выделению).
-- **CalcNote: Сумма чисел по строкам в выделении** — складывает результаты/числа выделенных строк сметы и вставляет снизу строку `Итого: ...`.
-- **CalcNote: Включить / выключить автоподсчёт CalcNote** — быстрое переключение.
+- **Evaluate expression on line or in selection** — evaluates the formula on the current line without typing `==`, recalculates an edited expression (`153+50=198` → `153+50=203`), or evaluates every line in a multi-line selection.
+- **Sum numbers across selected lines** — sums the results or numbers across selected budget/list lines and appends a `Total: ...` line below.
+- **Toggle automatic inline evaluation** — quickly enables or disables live evaluation.
 
-## Настройки
+## Settings
 
-В разделе **Настройки → CalcNote** настраиваются:
-- призрачный предпросмотр (`во время набора и после =` / `только после первого =` / `выключен`);
-- подстановка предпросмотра стрелкой вправо (`→`, вкл / выкл);
-- триггер срабатывания (`==`, `===`, `=>`);
-- режим вывода (`153+45=198` или замена выражения только ответом `198`);
-- пробелы вокруг `=`, десятичный разделитель (`авто` / `.` / `,`), максимум знаков после запятой и разделитель тысяч;
-- игнорирование блоков кода и формул LaTeX;
-- интерактивная песочница для проверки выражений.
+In **Settings → CalcNote** you can configure:
+- ghost preview (`while typing and after =`, `only after =`, or `off`);
+- accepting the ghost preview with the right arrow key (`→`);
+- trigger sequence (`==`, `===`, or `=>`);
+- output format (`153+45=198` or answer-only `198`);
+- spaces around `=`, decimal separator (`auto`, `.`, `,`), maximum decimal places, and thousands separator;
+- ignoring code blocks, YAML frontmatter, and LaTeX math;
+- an interactive sandbox for testing expressions right in settings.
 
-## Установка
+## Installation
 
-Скопируйте файлы `main.js`, `manifest.json` и `styles.css` в папку `.obsidian/plugins/calcnote/` вашего хранилища и включите **CalcNote** в настройках сторонних плагинов Obsidian.
+Install **CalcNote** from **Settings → Community plugins → Browse** in Obsidian, or copy `main.js`, `manifest.json`, and `styles.css` into `<vault>/.obsidian/plugins/calcnote/` and enable the plugin.
 
-## Тесты
+## Tests
 
 ```bash
 node tests/calcnote.test.cjs
 ```
 
-## Лицензия
+Русское описание — [README.ru.md](README.ru.md).
+
+## License
 
 [MIT](LICENSE)

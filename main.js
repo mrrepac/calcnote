@@ -1,6 +1,6 @@
 'use strict';
 
-const { Plugin, PluginSettingTab, Setting, Notice } = require('obsidian');
+const { Plugin, PluginSettingTab, Setting, Notice, moment } = require('obsidian');
 const { Prec } = require('@codemirror/state');
 const { EditorView, ViewPlugin, Decoration, WidgetType } = require('@codemirror/view');
 const { syntaxTree } = require('@codemirror/language');
@@ -1306,9 +1306,175 @@ function isProtectedEditorContext(state, pos) {
   return false;
 }
 
+function isRussianLocale() {
+  const loc = (moment && typeof moment.locale === 'function' ? moment.locale() : '') || '';
+  return String(loc).toLowerCase().startsWith('ru');
+}
+
+const UI_STRINGS = {
+  en: {
+    cmdEval: 'Evaluate expression on line or in selection',
+    cmdSum: 'Sum numbers across selected lines',
+    cmdToggle: 'Toggle automatic inline evaluation',
+    noticeEnabled: 'Automatic inline evaluation enabled.',
+    noticeDisabled: 'Automatic inline evaluation disabled.',
+    noticeDivZero: 'Division by zero.',
+    noticeLinesEvaluated: (n) => `Evaluated lines: ${n}.`,
+    noticeNoExprInSelection: 'No expressions found in selection.',
+    noticeNoExprOnLine: 'No expression found on the current line.',
+    noticeSelectLines: 'Select lines containing numbers or calculations.',
+    noticeNoNumbersInSelection: 'No numbers found in selection.',
+    totalLabel: 'Total',
+    noticeSumResult: (count, val) => `Sum (${count} lines) = ${val}`,
+    introText:
+      'Type math expressions right in your note and finish with double equals (==) or press the right arrow key, for example: 153+45== -> 153+45=198. Press Ctrl+Z to undo.',
+    setEnabled: 'Automatic evaluation while typing',
+    setEnabledDesc: 'Evaluate expressions automatically when you type the trigger in the editor.',
+    setGhost: 'Ghost preview',
+    setGhostDesc:
+      'Show a dimmed answer preview as you type an expression (before typing ==), without modifying the note.',
+    ghostTyping: 'While typing and after =',
+    ghostAfterEq: 'Only after the first =',
+    ghostOff: 'Off',
+    setRightArrow: 'Accept preview with right arrow',
+    setRightArrowDesc:
+      'When a dimmed answer is shown at the end of a line, pressing the right arrow key inserts it into the note.',
+    setTrigger: 'Evaluation trigger',
+    setTriggerDesc: 'Character sequence at the end of an expression that triggers evaluation (== by default).',
+    trigDoubleEq: '== (double equals, recommended)',
+    trigTripleEq: '=== (triple equals)',
+    trigArrow: '=> (fat arrow)',
+    setOutput: 'Output format',
+    setOutputDesc: 'Keep the expression before the equals sign or replace it with the result only.',
+    outKeep: 'Keep expression: 153+45=198',
+    outReplace: 'Result only: 198',
+    setSpaces: 'Spaces around equals sign',
+    setSpacesDesc: 'In auto mode: 153+45== -> 153+45=198, while 153 + 45 == -> 153 + 45 = 198.',
+    spaceAuto: 'Auto (match space before trigger)',
+    spaceNone: 'No spaces (153+45=198)',
+    spaceAround: 'Spaces (153+45 = 198)',
+    setDecimal: 'Decimal separator in result',
+    setDecimalDesc: 'In auto mode, uses a comma when the input used a comma (12,5+0,25=12,75), otherwise a dot.',
+    decAuto: 'Auto (match input)',
+    decDot: 'Always dot (12.75)',
+    decComma: 'Always comma (12,75)',
+    setMaxDec: 'Maximum decimal places',
+    setMaxDecDesc: 'Round fractional results (trailing zeros are trimmed automatically).',
+    setThousands: 'Thousands separator in result',
+    setThousandsDesc: 'Format large numbers with spaces (for example, 19 500).',
+    thouNone: 'None (19500)',
+    thouSpace: 'Space (19 500)',
+    setSpaceInput: 'Allow spaces in large input numbers',
+    setSpaceInputDesc: 'Understand numbers written with spaces such as 35 000 + 4 500== -> 39500.',
+    setIgnoreCode: 'Ignore code blocks and LaTeX math',
+    setIgnoreCodeDesc: 'Do not trigger inside fenced code blocks, inline code, YAML frontmatter, or $math$.',
+    sandboxTitle: 'Quick settings preview',
+    sandboxDefault: 'Tickets: 1 200 + 15%',
+    sandboxPlaceholder: 'Type a line before ==, e.g. 153+45',
+    sandboxDivZero: 'Error: division by zero',
+    sandboxNoExpr: 'No expression to evaluate',
+    examplesHeading: 'Examples',
+    thInput: 'Input',
+    thOutput: 'Result',
+    thDesc: 'Description',
+    examples: (trig) => [
+      [`153+45${trig}`, '153+45=198', 'Basic arithmetic (+, -, *, /)'],
+      [`100/4${trig}`, '100/4=25', 'Division (/, ÷) and multiplication (*, ×, ·)'],
+      [`12.5 * 4${trig}`, '12.5 * 4=50', 'Decimals with dot or comma'],
+      [`1000 - 15%${trig}`, '1000 - 15%=850', 'Percentage markups and discounts (+%, -%)'],
+      [`20% of 450${trig}`, '20% of 450=90', 'Percentage of a number ("of" / "от" or 450 * 20%)'],
+      [`Salary 120 000 - 13%${trig}`, 'Salary 120 000 - 13%=104400', 'Inline after text, lists, and colons'],
+      [`2^10 + √144${trig}`, '2^10 + √144=1036', 'Powers (^, **) and roots (√, sqrt)'],
+      [`avg(10, 20, 35)${trig}`, 'avg(10, 20, 35)=21.666667', 'Functions: sum, avg, round, min, max, abs, ln, log'],
+    ],
+  },
+  ru: {
+    cmdEval: 'Посчитать выражение (на строке или в выделении)',
+    cmdSum: 'Сумма чисел по строкам в выделении',
+    cmdToggle: 'Включить или выключить автоподсчёт',
+    noticeEnabled: 'Автоподсчёт включён.',
+    noticeDisabled: 'Автоподсчёт выключен.',
+    noticeDivZero: 'Деление на ноль.',
+    noticeLinesEvaluated: (n) => `Посчитано строк: ${n}.`,
+    noticeNoExprInSelection: 'В выделении не найдено выражений для подсчёта.',
+    noticeNoExprOnLine: 'На текущей строке не найдено выражения.',
+    noticeSelectLines: 'Выделите строки с числами или расчётами.',
+    noticeNoNumbersInSelection: 'В выделении не найдено чисел для суммы.',
+    totalLabel: 'Итого',
+    noticeSumResult: (count, val) => `Сумма (${count} стр.) = ${val}`,
+    introText:
+      'Пишите математические выражения прямо в тексте заметки и ставьте в конце двойное равно (==) или нажимайте стрелку вправо (→), например: 153+45== → 153+45=198. Ctrl+Z возвращает исходный текст.',
+    setEnabled: 'Автоподсчёт при вводе',
+    setEnabledDesc: 'Автоматически вычислять выражение при вводе триггера в редакторе.',
+    setGhost: 'Призрачный предпросмотр',
+    setGhostDesc:
+      'Показывать бледную подсказку с ответом прямо во время набора выражения (до ввода ==), не меняя текст заметки.',
+    ghostTyping: 'Во время набора выражения и после =',
+    ghostAfterEq: 'Только после первого знака =',
+    ghostOff: 'Выключен',
+    setRightArrow: 'Подстановка предпросмотра стрелкой вправо',
+    setRightArrowDesc:
+      'Когда в конце строки показан бледный ответ, нажатие стрелки вправо сразу вставляет его в заметку.',
+    setTrigger: 'Триггер вычисления',
+    setTriggerDesc: 'Последовательность символов в конце выражения, запускающая подсчёт (по умолчанию ==).',
+    trigDoubleEq: '== (двойное равно — рекомендуется)',
+    trigTripleEq: '=== (тройное равно)',
+    trigArrow: '=> (стрелка)',
+    setOutput: 'Формат вывода',
+    setOutputDesc: 'Оставлять само выражение перед знаком равно или заменять его только готовым числом.',
+    outKeep: 'Оставлять выражение: 153+45=198',
+    outReplace: 'Только ответ: 198',
+    setSpaces: 'Пробелы вокруг знака равно',
+    setSpacesDesc: 'В режиме «Авто»: 153+45== → 153+45=198, а 153 + 45 == → 153 + 45 = 198.',
+    spaceAuto: 'Авто (по пробелу перед триггером)',
+    spaceNone: 'Без пробелов (153+45=198)',
+    spaceAround: 'С пробелами (153+45 = 198)',
+    setDecimal: 'Десятичный разделитель в ответе',
+    setDecimalDesc:
+      'В режиме «Авто» ставится запятая, если в выражении использовалась запятая (12,5+0,25=12,75), иначе точка.',
+    decAuto: 'Авто (как во вводе)',
+    decDot: 'Всегда точка (12.75)',
+    decComma: 'Всегда запятая (12,75)',
+    setMaxDec: 'Максимум знаков после запятой',
+    setMaxDecDesc: 'Округление дробной части (лишние нули в конце всегда убираются автоматически).',
+    setThousands: 'Разделитель тысяч в ответе',
+    setThousandsDesc: 'Форматировать большие числа пробелами (например, 19 500).',
+    thouNone: 'Без разделителя (19500)',
+    thouSpace: 'Пробел (19 500)',
+    setSpaceInput: 'Понимать пробелы в больших числах при вводе',
+    setSpaceInputDesc: 'Позволяет писать числа вида 35 000 + 4 500== → 39500.',
+    setIgnoreCode: 'Игнорировать блоки кода и формулы LaTeX',
+    setIgnoreCodeDesc: 'Не срабатывать внутри блоков кода, inline-кода, YAML-свойств и $формул$.',
+    sandboxTitle: 'Быстрая проверка настроек',
+    sandboxDefault: 'Билеты: 1 200 + 15%',
+    sandboxPlaceholder: 'Введите строку перед ==, например: 153+45',
+    sandboxDivZero: 'Ошибка: деление на ноль',
+    sandboxNoExpr: 'Нет выражения для вычисления',
+    examplesHeading: 'Примеры',
+    thInput: 'Что пишем',
+    thOutput: 'Что получаем',
+    thDesc: 'Описание',
+    examples: (trig) => [
+      [`153+45${trig}`, '153+45=198', 'Базовая арифметика (+, -, *, /)'],
+      [`100/4${trig}`, '100/4=25', 'Деление через /, ÷, умножение ×, ·, *'],
+      [`12,5 * 4${trig}`, '12,5 * 4=50', 'Дробные числа через запятую и точку'],
+      [`1000 - 15%${trig}`, '1000 - 15%=850', 'Прибавление и вычитание процентов (+%, -%)'],
+      [`15% от 2400${trig}`, '15% от 2400=360', 'Процент от числа («от» / «of» или 2400 * 15%)'],
+      [`Зарплата 120 000 - 13%${trig}`, 'Зарплата 120 000 - 13%=104400', 'Прямо после текста, списков и двоеточий'],
+      [`2^10 + √144${trig}`, '2^10 + √144=1036', 'Степени (^, **), корни (√, sqrt, корень)'],
+      [`сред(10, 20, 35)${trig}`, 'сред(10, 20, 35)=21.666667', 'Функции: сумма/sum, сред/avg, окр/round, мин, макс'],
+    ],
+  },
+};
+
+function uiText() {
+  return isRussianLocale() ? UI_STRINGS.ru : UI_STRINGS.en;
+}
+
 class CalcNotePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
+    const t = uiText();
 
     this.registerEditorExtension([
       Prec.highest(
@@ -1331,23 +1497,24 @@ class CalcNotePlugin extends Plugin {
 
     this.addCommand({
       id: 'evaluate-line-or-selection',
-      name: 'Посчитать выражение (на строке или в выделении)',
+      name: t.cmdEval,
       editorCallback: (editor) => this.runEvaluateCommand(editor),
     });
 
     this.addCommand({
       id: 'sum-selected-lines',
-      name: 'Сумма чисел по строкам в выделении',
+      name: t.cmdSum,
       editorCallback: (editor) => this.runSumSelectionCommand(editor),
     });
 
     this.addCommand({
-      id: 'toggle-calcnote',
-      name: 'Включить / выключить автоподсчёт CalcNote',
+      id: 'toggle-auto-evaluation',
+      name: t.cmdToggle,
       callback: async () => {
         this.settings.enabled = !this.settings.enabled;
         await this.saveSettings();
-        new Notice(this.settings.enabled ? 'CalcNote: автоподсчёт включён' : 'CalcNote: автоподсчёт выключен');
+        const cur = uiText();
+        new Notice(this.settings.enabled ? cur.noticeEnabled : cur.noticeDisabled);
       },
     });
 
@@ -1451,7 +1618,7 @@ class CalcNotePlugin extends Plugin {
 
     if (!evalResult.ok) {
       if (evalResult.error === 'div_zero' && this.settings.notifyOnError) {
-        new Notice('CalcNote: деление на ноль');
+        new Notice(uiText().noticeDivZero);
       }
       return false;
     }
@@ -1565,6 +1732,7 @@ class CalcNotePlugin extends Plugin {
   }
 
   runEvaluateCommand(editor) {
+    const t = uiText();
     const selection = editor.getSelection();
     if (selection && selection.length > 0) {
       // Single-line inline selection vs multi-line selection
@@ -1587,11 +1755,11 @@ class CalcNotePlugin extends Plugin {
         });
         if (changedCount > 0) {
           editor.replaceSelection(updated.join('\n'));
-          new Notice(`CalcNote: посчитано строк — ${changedCount}`);
+          new Notice(t.noticeLinesEvaluated(changedCount));
           return;
         }
       }
-      new Notice('CalcNote: в выделении не найдено выражений для подсчёта');
+      new Notice(t.noticeNoExprInSelection);
       return;
     }
 
@@ -1602,14 +1770,15 @@ class CalcNotePlugin extends Plugin {
       editor.setLine(cursor.line, updated);
       editor.setCursor({ line: cursor.line, ch: updated.length });
     } else {
-      new Notice('CalcNote: на текущей строке не найдено выражения');
+      new Notice(t.noticeNoExprOnLine);
     }
   }
 
   runSumSelectionCommand(editor) {
+    const t = uiText();
     const selection = editor.getSelection();
     if (!selection || !selection.trim()) {
-      new Notice('CalcNote: выдели строки с числами или расчётами');
+      new Notice(t.noticeSelectLines);
       return;
     }
 
@@ -1628,15 +1797,15 @@ class CalcNotePlugin extends Plugin {
     }
 
     if (count === 0) {
-      new Notice('CalcNote: в выделении не найдено чисел для суммы');
+      new Notice(t.noticeNoNumbersInSelection);
       return;
     }
 
     const formatted = formatNumber(total, this.settings, anyComma);
     const toPos = editor.getCursor('to');
-    const summaryLine = `\nИтого: ${formatted}`;
+    const summaryLine = `\n${t.totalLabel}: ${formatted}`;
     editor.replaceRange(summaryLine, toPos);
-    new Notice(`CalcNote: сумма (${count} стр.) = ${formatted}`);
+    new Notice(t.noticeSumResult(count, formatted));
   }
 
   async loadSettings() {
@@ -1655,17 +1824,17 @@ class CalcNoteSettingTab extends PluginSettingTab {
   }
 
   display() {
+    const t = uiText();
     const { containerEl } = this;
     containerEl.empty();
 
-    new Setting(containerEl).setName('Инлайн-калькулятор').setHeading();
     containerEl.createEl('p', {
-      text: 'Пиши математические выражения прямо в тексте заметки и ставь в конце двойное равно (==) или стрелку вправо (→), например: 153+45== → 153+45=198. Ctrl+Z возвращает исходный текст.',
+      text: t.introText,
     });
 
     new Setting(containerEl)
-      .setName('Автоподсчёт при вводе')
-      .setDesc('Автоматически вычислять выражение при вводе триггера в редакторе.')
+      .setName(t.setEnabled)
+      .setDesc(t.setEnabledDesc)
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
           this.plugin.settings.enabled = value;
@@ -1674,13 +1843,13 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Призрачный предпросмотр')
-      .setDesc('Показывать бледную подсказку с ответом прямо во время набора выражения (до ввода ==), не меняя текст заметки.')
+      .setName(t.setGhost)
+      .setDesc(t.setGhostDesc)
       .addDropdown((drop) =>
         drop
-          .addOption('typing', 'Во время набора выражения и после =')
-          .addOption('after-eq', 'Только после первого знака =')
-          .addOption('off', 'Выключен')
+          .addOption('typing', t.ghostTyping)
+          .addOption('after-eq', t.ghostAfterEq)
+          .addOption('off', t.ghostOff)
           .setValue(this.plugin.settings.ghostPreview)
           .onChange(async (value) => {
             this.plugin.settings.ghostPreview = value;
@@ -1689,8 +1858,8 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Подстановка предпросмотра стрелкой вправо (→)')
-      .setDesc('Когда в конце строки показан бледный ответ, нажатие → сразу вставляет его в заметку (если справа от курсора есть текст, стрелка двигает курсор как обычно).')
+      .setName(t.setRightArrow)
+      .setDesc(t.setRightArrowDesc)
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.acceptWithRightArrow).onChange(async (value) => {
           this.plugin.settings.acceptWithRightArrow = value;
@@ -1699,13 +1868,13 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Триггер вычисления')
-      .setDesc('Последовательность символов в конце выражения, запускающая подсчёт (по умолчанию ==).')
+      .setName(t.setTrigger)
+      .setDesc(t.setTriggerDesc)
       .addDropdown((drop) =>
         drop
-          .addOption('==', '== (двойное равно — рекомендуется)')
-          .addOption('===', '=== (тройное равно)')
-          .addOption('=>', '=> (стрелка)')
+          .addOption('==', t.trigDoubleEq)
+          .addOption('===', t.trigTripleEq)
+          .addOption('=>', t.trigArrow)
           .setValue(this.plugin.settings.trigger)
           .onChange(async (value) => {
             this.plugin.settings.trigger = value;
@@ -1715,12 +1884,12 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Формат вывода')
-      .setDesc('Оставлять само выражение перед знаком равно или заменять его только готовым числом.')
+      .setName(t.setOutput)
+      .setDesc(t.setOutputDesc)
       .addDropdown((drop) =>
         drop
-          .addOption('keep', 'Оставлять выражение: 153+45=198')
-          .addOption('replace', 'Только ответ: 198')
+          .addOption('keep', t.outKeep)
+          .addOption('replace', t.outReplace)
           .setValue(this.plugin.settings.outputMode)
           .onChange(async (value) => {
             this.plugin.settings.outputMode = value;
@@ -1730,13 +1899,13 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Пробелы вокруг знака равно')
-      .setDesc('В режиме «Авто»: 153+45== → 153+45=198, а 153 + 45 == → 153 + 45 = 198.')
+      .setName(t.setSpaces)
+      .setDesc(t.setSpacesDesc)
       .addDropdown((drop) =>
         drop
-          .addOption('auto', 'Авто (по пробелу перед триггером)')
-          .addOption('none', 'Без пробелов (153+45=198)')
-          .addOption('space', 'С пробелами (153+45 = 198)')
+          .addOption('auto', t.spaceAuto)
+          .addOption('none', t.spaceNone)
+          .addOption('space', t.spaceAround)
           .setValue(this.plugin.settings.spaceMode)
           .onChange(async (value) => {
             this.plugin.settings.spaceMode = value;
@@ -1746,13 +1915,13 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Десятичный разделитель в ответе')
-      .setDesc('В режиме «Авто» ставится запятая, если в выражении использовалась запятая (12,5+0,25=12,75), иначе точка.')
+      .setName(t.setDecimal)
+      .setDesc(t.setDecimalDesc)
       .addDropdown((drop) =>
         drop
-          .addOption('auto', 'Авто (как во вводе)')
-          .addOption('dot', 'Всегда точка (12.75)')
-          .addOption('comma', 'Всегда запятая (12,75)')
+          .addOption('auto', t.decAuto)
+          .addOption('dot', t.decDot)
+          .addOption('comma', t.decComma)
           .setValue(this.plugin.settings.decimalSeparator)
           .onChange(async (value) => {
             this.plugin.settings.decimalSeparator = value;
@@ -1762,8 +1931,8 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Максимум знаков после запятой')
-      .setDesc('Округление дробной части (лишние нули в конце всегда убираются автоматически).')
+      .setName(t.setMaxDec)
+      .setDesc(t.setMaxDecDesc)
       .addSlider((slider) =>
         slider
           .setLimits(0, 12, 1)
@@ -1777,12 +1946,12 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Разделитель тысяч в ответе')
-      .setDesc('Форматировать большие числа пробелами (например, 19 500).')
+      .setName(t.setThousands)
+      .setDesc(t.setThousandsDesc)
       .addDropdown((drop) =>
         drop
-          .addOption('none', 'Без разделителя (19500)')
-          .addOption('space', 'Пробел (19 500)')
+          .addOption('none', t.thouNone)
+          .addOption('space', t.thouSpace)
           .setValue(this.plugin.settings.thousandsSeparator)
           .onChange(async (value) => {
             this.plugin.settings.thousandsSeparator = value;
@@ -1792,8 +1961,8 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Понимать пробелы в больших числах при вводе')
-      .setDesc('Позволяет писать числа вида 35 000 + 4 500== → 39500.')
+      .setName(t.setSpaceInput)
+      .setDesc(t.setSpaceInputDesc)
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.allowSpaceThousandsInput).onChange(async (value) => {
           this.plugin.settings.allowSpaceThousandsInput = value;
@@ -1803,8 +1972,8 @@ class CalcNoteSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Игнорировать блоки кода и LaTeX-формулы')
-      .setDesc('Не срабатывать внутри ```кода```, `inline-кода`, YAML-свойств и $формул$.')
+      .setName(t.setIgnoreCode)
+      .setDesc(t.setIgnoreCodeDesc)
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.ignoreCodeAndMath).onChange(async (value) => {
           this.plugin.settings.ignoreCodeAndMath = value;
@@ -1814,14 +1983,14 @@ class CalcNoteSettingTab extends PluginSettingTab {
 
     // Interactive Sandbox
     const sandbox = containerEl.createDiv({ cls: 'calcnote-sandbox' });
-    sandbox.createEl('strong', { text: 'Быстрая проверка настроек' });
+    sandbox.createEl('strong', { text: t.sandboxTitle });
     const row = sandbox.createDiv({ cls: 'calcnote-sandbox-row' });
     this.sandboxInput = row.createEl('input', {
       cls: 'calcnote-sandbox-input',
       attr: {
         type: 'text',
-        value: 'Билеты: 1 200 + 15%',
-        placeholder: 'Введи строку перед ==, например: 153+45',
+        value: t.sandboxDefault,
+        placeholder: t.sandboxPlaceholder,
       },
     });
     this.sandboxOutput = row.createDiv({ cls: 'calcnote-sandbox-output' });
@@ -1829,24 +1998,15 @@ class CalcNoteSettingTab extends PluginSettingTab {
     this.updateSandboxPreview();
 
     // Cheat sheet table
-    new Setting(containerEl).setName('Что умеет CalcNote').setHeading();
+    new Setting(containerEl).setName(t.examplesHeading).setHeading();
     const table = containerEl.createEl('table', { cls: 'calcnote-examples' });
     const thead = table.createEl('thead').createEl('tr');
-    thead.createEl('th', { text: 'Что пишем' });
-    thead.createEl('th', { text: 'Что получаем' });
-    thead.createEl('th', { text: 'Описание' });
+    thead.createEl('th', { text: t.thInput });
+    thead.createEl('th', { text: t.thOutput });
+    thead.createEl('th', { text: t.thDesc });
 
     const trig = this.plugin.settings.trigger || '==';
-    const examples = [
-      [`153+45${trig}`, '153+45=198', 'Базовая арифметика (+, -, *, /)'],
-      [`100/4${trig}`, '100/4=25', 'Деление через /, ÷, умножение ×, ·, *'],
-      [`12,5 * 4${trig}`, '12,5 * 4=50', 'Дробные числа через запятую и точку'],
-      [`1000 - 15%${trig}`, '1000 - 15%=850', 'Прибавление и вычитание процентов (+%, -%)'],
-      [`15% от 2400${trig}`, '15% от 2400=360', 'Процент от числа («от» / «of» или 2400 * 15%)'],
-      [`Зарплата 120 000 - 13%${trig}`, 'Зарплата 120 000 - 13%=104400', 'Прямо после текста, списков и двоеточий'],
-      [`2^10 + √144${trig}`, '2^10 + √144=1036', 'Степени (^, **), корни (√, sqrt, корень)'],
-      [`сред(10, 20, 35)${trig}`, 'сред(10, 20, 35)=21.666667', 'Функции: сумма/sum, сред/avg, окр/round, мин, макс'],
-    ];
+    const examples = t.examples(trig);
 
     const tbody = table.createEl('tbody');
     for (const [inp, out, desc] of examples) {
@@ -1859,6 +2019,7 @@ class CalcNoteSettingTab extends PluginSettingTab {
 
   updateSandboxPreview() {
     if (!this.sandboxInput || !this.sandboxOutput) return;
+    const t = uiText();
     const raw = this.sandboxInput.value;
     const trig = this.plugin.settings.trigger || '==';
     const prefix = raw.endsWith(trig) ? raw.slice(0, -trig.length) : raw;
@@ -1869,10 +2030,10 @@ class CalcNoteSettingTab extends PluginSettingTab {
       this.sandboxOutput.setText(finalLine);
     } else if (res && res.error === 'div_zero') {
       this.sandboxOutput.addClass('is-muted');
-      this.sandboxOutput.setText('Ошибка: деление на ноль');
+      this.sandboxOutput.setText(t.sandboxDivZero);
     } else {
       this.sandboxOutput.addClass('is-muted');
-      this.sandboxOutput.setText('Нет выражения для вычисления');
+      this.sandboxOutput.setText(t.sandboxNoExpr);
     }
   }
 }
